@@ -90,7 +90,7 @@ import Foundation
 
     /// Parse Swift metadata from a Mach-O binary at the given path.
     /// Uses the DecompiledOutput sections to locate __swift5_* sections,
-    /// then calls the C parser to extract type descriptors, conformances, and fields.
+    /// then calls the Rust parser to extract type descriptors, conformances, and fields.
     @objc static func parseSwiftMetadata(atPath filePath: String, sections: [SectionModel], is64Bit: Bool) -> SwiftMetadataAnalysis? {
         guard !filePath.isEmpty else { return nil }
 
@@ -109,27 +109,13 @@ import Foundation
         var sectionInfos = sections.map { section -> SectionInfo in
             var info = SectionInfo()
 
-            // Copy section name (up to 16 chars)
-            let sectNameBytes = Array(section.sectionName.utf8.prefix(15))
-            withUnsafeMutableBytes(of: &info.sectname) { buf in
-                for i in 0..<min(sectNameBytes.count, 15) {
-                    buf[i] = sectNameBytes[i]
-                }
-                // Null terminate
-                for i in sectNameBytes.count..<16 {
-                    buf[i] = 0
-                }
+            // The on-disk names can use all 16 bytes; the C records also
+            // reserve a zero terminator in their initialized storage.
+            withUnsafeMutableBytes(of: &info.sectname) { buffer in
+                buffer.copyBytes(from: section.sectionName.utf8.prefix(16))
             }
-
-            // Copy segment name (up to 16 chars)
-            let segNameBytes = Array(section.segmentName.utf8.prefix(15))
-            withUnsafeMutableBytes(of: &info.segname) { buf in
-                for i in 0..<min(segNameBytes.count, 15) {
-                    buf[i] = segNameBytes[i]
-                }
-                for i in segNameBytes.count..<16 {
-                    buf[i] = 0
-                }
+            withUnsafeMutableBytes(of: &info.segname) { buffer in
+                buffer.copyBytes(from: section.segmentName.utf8.prefix(16))
             }
 
             info.addr = section.address
@@ -143,7 +129,7 @@ import Foundation
             return info
         }
 
-        // Call the C parser
+        // Parse the referenced sections through the C ABI.
         let sectionCount = UInt32(sectionInfos.count)
         let resultPtr: UnsafeMutablePointer<SwiftMetadataResult>? = sectionInfos.withUnsafeMutableBufferPointer { buf in
             guard let baseAddress = buf.baseAddress else { return nil }

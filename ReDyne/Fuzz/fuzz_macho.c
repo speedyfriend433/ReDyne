@@ -1,9 +1,8 @@
-// libFuzzer harness for ReDyne's C Mach-O parsers (macOS only: needs <mach-o/*> headers).
+// libFuzzer harness for ReDyne's Mach-O parser ABI (macOS only: needs <mach-o/*> headers).
 //
 // Build (from the project directory containing ReDyne.xcodeproj):
-//   clang -g -O1 -fsanitize=fuzzer,address,undefined -IReDyne/Models \
-//     Fuzz/fuzz_macho.c ReDyne/Models/MachOHeader.c ReDyne/Models/SymbolTable.c ReDyne/Models/CodeSignature.c \
-//     ReDyne/Models/DyldInfo.c ReDyne/Models/StringExtractor.c -o fuzz_macho
+//   cargo build --manifest-path Core/Cargo.toml --locked
+//   clang -g -O1 -fsanitize=fuzzer,address,undefined -IReDyne/Models Fuzz/fuzz_macho.c Core/target/debug/libredyne_core.a -o fuzz_macho
 // Run:
 //   mkdir corpus && ./fuzz_macho corpus -max_len=65536
 // Seed corpus: any small Mach-O (e.g. `lipo -thin arm64 /usr/bin/true -output corpus/true`).

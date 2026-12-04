@@ -180,15 +180,17 @@ public class PseudocodeService {
         startAddress: UInt64,
         architecture: Architecture = .arm64
     ) -> Result<PseudocodeOutput, PseudocodeError> {
+        guard architecture == .arm64 else { return .failure(.notImplemented) }
+        guard !bytes.isEmpty, bytes.count.isMultiple(of: 4) else { return .failure(.invalidInput) }
         var disassembly = ""
+        disassembly.reserveCapacity(bytes.count * 12)
         var currentAddr = startAddress
         
         for i in stride(from: 0, to: bytes.count, by: 4) {
             guard i + 4 <= bytes.count else { break }
             
-            let instructionBytes = bytes.subdata(in: i..<(i+4))
-            let rawInstruction = instructionBytes.withUnsafeBytes { ptr in
-                ptr.load(as: UInt32.self)
+            let rawInstruction = bytes.withUnsafeBytes { ptr in
+                UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: i, as: UInt32.self))
             }
             
             var decoded = ARM64DecodedInstruction()
@@ -221,63 +223,43 @@ public class PseudocodeService {
     // MARK: - Helper Methods
     
     private func parseInstruction(_ line: String, address: inout UInt64) -> PseudocodeInstruction? {
+        var body = line.trimmingCharacters(in: .whitespaces)
+        if body.isEmpty || body.hasPrefix("//") || body.hasPrefix(";") || body.hasSuffix(":") { return nil }
         var instruction = PseudocodeInstruction()
         instruction.address = address
-        
-        let parts = line.components(separatedBy: ":")
-        if parts.count >= 2 {
-            let addrStr = parts[0].trimmingCharacters(in: .whitespaces)
-            if let addr = UInt64(addrStr.replacingOccurrences(of: "0x", with: ""), radix: 16) {
-                instruction.address = addr
-                address = addr
-            }
-            
-            let rest = parts[1].trimmingCharacters(in: .whitespaces)
-            let components = rest.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-            
-            if components.count >= 2 {
-                var idx = 0
-                if components[0].count == 8 && components[0].allSatisfy({ $0.isHexDigit }) {
-                    if let bytes = UInt32(components[0], radix: 16) {
-                        instruction.raw_bytes = bytes
-                    }
-                    idx = 1
-                }
-                
-                if idx < components.count {
-                    let mnemonic = components[idx]
-                    _ = mnemonic.withCString { ptr in
-                        strncpy(&instruction.mnemonic.0, ptr, 31)
-                    }
-                    idx += 1
-                }
-                
-                if idx < components.count {
-                    let operands = components[idx...].joined(separator: " ")
-                    _ = operands.withCString { ptr in
-                        strncpy(&instruction.operands.0, ptr, 127)
-                    }
-                }
-            }
-        } else {
-            let components = line.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
-            if components.count >= 1 {
-                _ = components[0].withCString { ptr in
-                    strncpy(&instruction.mnemonic.0, ptr, 31)
-                }
-                if components.count > 1 {
-                    let operands = components[1...].joined(separator: " ")
-                    _ = operands.withCString { ptr in
-                        strncpy(&instruction.operands.0, ptr, 127)
-                    }
-                }
+        if let colon = body.firstIndex(of: ":") {
+            let prefix = body[..<colon].trimmingCharacters(in: .whitespaces)
+            let digits = prefix.lowercased().hasPrefix("0x") ? String(prefix.dropFirst(2)) : prefix
+            if let parsed = UInt64(digits, radix: 16) {
+                instruction.address = parsed
+                body = String(body[body.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
             }
         }
-        
-        address += 4
+        if let comment = body.range(of: "//") { body = String(body[..<comment.lowerBound]) }
+        if let comment = body.firstIndex(of: ";") { body = String(body[..<comment]) }
+        var tokens = body.split(whereSeparator: { $0.isWhitespace })
+        guard !tokens.isEmpty else { return nil }
+        func isHex(_ token: Substring, count: Int) -> Bool {
+            token.count == count && token.allSatisfy { $0.isHexDigit }
+        }
+        if tokens.count >= 2 && isHex(tokens[0], count: 8) {
+            instruction.raw_bytes = UInt32(tokens.removeFirst(), radix: 16) ?? 0
+        } else if tokens.count >= 5 && tokens.prefix(4).allSatisfy({ isHex($0, count: 2) }) {
+            for (offset, byte) in tokens.prefix(4).enumerated() {
+                instruction.raw_bytes |= (UInt32(byte, radix: 16) ?? 0) << (offset * 8)
+            }
+            tokens.removeFirst(4)
+        }
+        guard let mnemonic = tokens.first else { return nil }
+        let directives = [".word", ".long", ".inst"]
+        guard mnemonic.first?.isLetter == true || directives.contains(String(mnemonic)) else { return nil }
+        let operands = tokens.dropFirst().joined(separator: " ")
+        _ = String(mnemonic).withCString { strncpy(&instruction.mnemonic.0, $0, 31) }
+        _ = operands.withCString { strncpy(&instruction.operands.0, $0, 127) }
+        address = instruction.address &+ 4
         return instruction
     }
-    
+
     private func cleanup() {
         queue.sync {
             for (_, generator) in generators {
@@ -364,11 +346,10 @@ public struct PseudocodeOutput {
     }
     
     init(from output: PseudocodeGeneratorOutput) {
-        let sigPtr = withUnsafePointer(to: output.function_signature) {
-            $0.withMemoryRebound(to: CChar.self, capacity: 256) { $0 }
+        self.functionSignature = withUnsafePointer(to: output.function_signature) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) }
         }
-        self.functionSignature = String(cString: sigPtr)
-        
+
         if let codePtr = output.pseudocode {
             self.pseudocode = String(cString: codePtr)
         } else {
@@ -384,14 +365,36 @@ public struct PseudocodeOutput {
             conditionalCount: Int(output.conditional_count)
         )
         
+        // The C tokenizer reports UTF-8 byte offsets; UIKit uses UTF-16 ranges.
+        // Build the conversion once so Unicode symbols do not shift every highlight.
+        let byteCount = pseudocode.utf8.count
+        var utf16Offsets: [Int]? = nil
+        if byteCount != pseudocode.utf16.count {
+            var offsets = [Int](repeating: -1, count: byteCount + 1)
+            var byteOffset = 0, utf16Offset = 0
+            offsets[0] = 0
+            for scalar in pseudocode.unicodeScalars {
+                byteOffset += scalar.utf8.count
+                utf16Offset += scalar.utf16.count
+                offsets[byteOffset] = utf16Offset
+            }
+            utf16Offsets = offsets
+        }
+
         var highlights: [HighlightRange] = []
         if let highlightPtr = output.syntax_highlights {
             for i in 0..<Int(output.highlight_count) {
                 let highlight = highlightPtr[i]
                 if let type = HighlightType(from: highlight.type) {
+                    let start = Int(highlight.start)
+                    let length = Int(highlight.length)
+                    guard start >= 0, length >= 0, start <= byteCount, length <= byteCount - start else { continue }
+                    let convertedStart = utf16Offsets?[start] ?? start
+                    let convertedEnd = utf16Offsets?[start + length] ?? (start + length)
+                    guard convertedStart >= 0, convertedEnd >= convertedStart else { continue }
                     highlights.append(HighlightRange(
-                        start: Int(highlight.start),
-                        length: Int(highlight.length),
+                        start: convertedStart,
+                        length: convertedEnd - convertedStart,
                         type: type
                     ))
                 }

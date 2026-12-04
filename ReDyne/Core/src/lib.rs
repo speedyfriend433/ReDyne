@@ -1,0 +1,19 @@
+//! Static binary analysis engine used by ReDyne's C and Swift interfaces.
+mod abi;
+mod cfg;
+mod chained;
+mod class_dump;
+mod codesign;
+mod decoder;
+mod disasm;
+mod dyld;
+mod ffi;
+mod macho;
+mod objc;
+mod pseudocode;
+mod reloc;
+mod security;
+mod strings;
+mod swift_metadata;
+mod symbols;
+mod types;

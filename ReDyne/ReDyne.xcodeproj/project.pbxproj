@@ -162,6 +162,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = E1923D052E93568A0083A72D /* Build configuration list for PBXNativeTarget "ReDyne" */;
 			buildPhases = (
+				5DA07E000000000000000001 /* Build Rust Core */,
 				E1923CE02E93568A0083A72D /* Sources */,
 				E1923CE12E93568A0083A72D /* Frameworks */,
 				E1923CE22E93568A0083A72D /* Resources */,
@@ -306,6 +307,21 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		5DA07E000000000000000001 /* Build Rust Core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Build Rust Core";
+			outputPaths = ("$(DERIVED_FILE_DIR)/libredyne_core.a",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/Core/build-ios.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		22B86C422F6FBC3B00E1EADF /* Sources */ = {
@@ -567,6 +583,8 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libredyne_core.a",);
 				SWIFT_OBJC_BRIDGING_HEADER = "ReDyne/ReDyne-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
@@ -603,6 +621,8 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				OTHER_LDFLAGS = ("$(inherited)", "$(DERIVED_FILE_DIR)/libredyne_core.a",);
 				SWIFT_OBJC_BRIDGING_HEADER = "ReDyne/ReDyne-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;

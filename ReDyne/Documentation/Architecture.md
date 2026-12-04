@@ -2,7 +2,7 @@
 
 ## Overview
 
-ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic libraries (.dylib files). It employs a multi-layered architecture combining Swift for UI, Objective-C for bridging, and C for low-level binary analysis.
+ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic libraries (.dylib files). It employs a multi-layered architecture combining Swift for UI, Objective-C for bridging, and a Rust static library for low-level binary analysis.
 
 ## Architecture Diagram
 
@@ -42,7 +42,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
           │                  
           ▼                  
 ┌─────────────────────────────────────────────────────────────────┐
-│                      Core Engine Layer (C)                       │
+│                      Core Engine Layer (Rust)                    │
 │  ┌────────────────┐  ┌──────────────────┐  ┌─────────────────┐│
 │  │ MachOHeader    │  │ SymbolTable      │  │ DisassemblyEngine││
 │  │ - Parse header │  │ - Extract symbols│  │ - Decode ARM64  ││
@@ -116,7 +116,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
 ### 2. Service Layer (Objective-C)
 
 #### BinaryParserService
-- **Purpose**: High-level wrapper for C parsing functions
+- **Purpose**: High-level wrapper for the Rust parser’s C ABI
 - **Responsibilities**:
   - Open and validate Mach-O files
   - Parse headers, load commands, segments
@@ -180,9 +180,9 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
   - Objective-C properties for Swift interoperability
   - Formatting methods (e.g., `attributedString()` for syntax highlighting)
 
-### 4. Core Engine Layer (C)
+### 4. Core Engine Layer (Rust)
 
-#### MachOHeader (C)
+#### MachOHeader (`macho.rs`)
 - **Purpose**: Low-level Mach-O parsing
 - **Data Structures**:
   ```c
@@ -210,7 +210,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
   5. Iterate load commands, parse by type
   6. Extract segments, sections, symbol table offsets
 
-#### SymbolTable (C)
+#### SymbolTable (`symbols.rs`)
 - **Purpose**: Symbol extraction and categorization
 - **Data Structures**:
   ```c
@@ -249,7 +249,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
   5. Categorize into defined/undefined/external
   6. Identify functions (N_SECT type, address > 0)
 
-#### DisassemblyEngine (C)
+#### DisassemblyEngine (`disasm.rs`)
 - **Purpose**: ARM64/x86_64 instruction decoding
 - **Data Structures**:
   ```c
@@ -303,7 +303,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
      - Epilogue: LDP X29, X30, [SP], #XX or RET
   6. Return DisassembledInstruction
 
-#### ControlFlowGraph (C)
+#### ControlFlowGraph (`cfg.rs`)
 - **Purpose**: Control flow analysis
 - **Data Structures**:
   ```c
@@ -342,7 +342,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
      - Back edge: successor address ≤ current block address
      - Mark loop header
 
-#### RelocationInfo (C)
+#### RelocationInfo (`reloc.rs`)
 - **Purpose**: Parse dyld rebase/bind information (stub for future extension)
 - **Data Structures**:
   ```c
@@ -467,10 +467,9 @@ cfg_export_dot()
 
 ## Memory Management
 
-### C Code
-- **Manual Memory**: All C structures use malloc/free
-- **Context Cleanup**: Each module has `_free()` function
-- **File Handles**: `fclose()` in cleanup paths
+### Rust core
+
+The static library exports the functions declared in the app’s native headers. Callers release each context with its corresponding cleanup function. Caller-owned strings documented for `free()` use the system allocator. Rust owns intermediate collections used during parsing.
 
 ### Objective-C
 - **ARC**: Automatic Reference Counting for all Objective-C objects
@@ -482,7 +481,7 @@ cfg_export_dot()
 
 ## Error Handling
 
-### C Level
+### Rust C ABI
 - Return `NULL` or `false` on errors
 - Optional error message buffers
 
@@ -559,7 +558,7 @@ cfg_export_dot()
 ## Build Configuration
 
 ### Compiler Flags
-- **C Files**: Compiled with Clang, no special flags needed
+- **Rust core**: Cargo builds the static archive for each Xcode target architecture
 - **Objective-C**: ARC enabled, modules enabled
 - **Swift**: Bridging header configured
 

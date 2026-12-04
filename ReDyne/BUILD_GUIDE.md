@@ -4,8 +4,8 @@ This guide provides step-by-step instructions for building and configuring the R
 
 ## Prerequisites
 
-- macOS 12.0 or later
-- Xcode 14.0 or later
+- Xcode with the iOS 26.2 SDK or later
+- Rust and Cargo installed with rustup
 - iOS 15.0+ target device or simulator
 - Basic knowledge of Xcode project configuration
 
@@ -13,6 +13,7 @@ This guide provides step-by-step instructions for building and configuring the R
 
 ```
 ReDyne/
+├── Core/                             # Rust static library and Xcode build script
 ├── ReDyne/                           # Main app target
 │   ├── Main/                         # Entry points (AppDelegate, SceneDelegate, main.m)
 │   ├── Models/                       # C and Objective-C models
@@ -31,15 +32,20 @@ ReDyne/
 
 ## Step 1: Open the Project
 
-1. Navigate to the project directory:
-   ```bash
-   cd /Users/speedy/Desktop/r/ReDyne
-   ```
+From the repository root, install the device and simulator targets and open the project.
 
-2. Open the Xcode project:
-   ```bash
-   open ReDyne.xcodeproj
-   ```
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+open ReDyne/ReDyne.xcodeproj
+```
+
+Xcode's **Build Rust Core** phase runs Cargo for the selected SDK and architecture. Debug builds use Cargo's debug profile. Other configurations use its release profile. Intermediate libraries live in DerivedData.
+
+Run the Rust, C ABI and Swift service tests on macOS from the repository root.
+
+```sh
+sh ReDyne/Tests/Native/run.sh
+```
 
 ## Step 2: Configure Build Settings
 
@@ -74,7 +80,7 @@ Navigate to **Build Settings** tab and configure:
 - **Objective-C Automatic Reference Counting**: Yes
 
 #### Linking
-- **Other Linker Flags**: (empty, or add `-ObjC` if needed)
+The app target links `$(DERIVED_FILE_DIR)/libredyne_core.a` produced by the Rust build phase.
 
 #### Search Paths
 - **Header Search Paths**: (should be auto-configured)
@@ -89,12 +95,7 @@ Ensure all files are added to the correct target:
 
 Add all implementation files:
 
-**C Files:**
-- `ReDyne/Models/MachOHeader.c`
-- `ReDyne/Models/SymbolTable.c`
-- `ReDyne/Models/DisassemblyEngine.c`
-- `ReDyne/Models/ControlFlowGraph.c`
-- `ReDyne/Models/RelocationInfo.c`
+Cargo discovers the core implementation through `Core/Cargo.toml` and `Core/src/lib.rs`. The native headers in `ReDyne/Models` define the C interface consumed by the app.
 
 **Objective-C Files:**
 - `ReDyne/Main/main.m`
@@ -167,7 +168,7 @@ Product → Build (Cmd+B)
 
 #### Issue: "Undefined symbols for architecture arm64"
 **Solution**:
-1. Verify all `.c` and `.m` files are in **Compile Sources**
+1. Check the **Build Rust Core** phase and the app target’s link command
 2. Check for missing `#include` or `#import` statements
 3. Ensure function declarations match implementations
 
@@ -285,7 +286,7 @@ Since iOS sandboxing prevents direct access to system libraries, you'll need to:
 
 #### Memory Warnings/Crashes on Large Files
 **Solutions**:
-1. Reduce `MAX_FILE_SIZE` in `MachOHeader.h`
+1. Review the input size limit in `Core/src/macho.rs`
 2. Limit instructions displayed in `Constants.swift`
 3. Enable memory profiling in Instruments
 
@@ -307,7 +308,7 @@ Since iOS sandboxing prevents direct access to system libraries, you'll need to:
 
 To add support for additional architectures:
 
-1. Edit `DisassemblyEngine.c`
+1. Edit `Core/src/disasm.rs`
 2. Add new `Architecture` enum value
 3. Implement decoding function (e.g., `disasm_arm32()`)
 4. Update `disasm_create()` to detect architecture
@@ -375,7 +376,7 @@ A: Some limitations:
 - File size < 200MB
 
 **Q: How do I add more instruction support?**
-A: Edit `DisassemblyEngine.c`, add new opcode patterns in `disasm_arm64()` function.
+A: Edit `Core/src/disasm.rs`, add new opcode patterns in `disasm_arm64()` function.
 
 ### Contact & Contributions
 

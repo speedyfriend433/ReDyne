@@ -19,13 +19,12 @@
 
 ## Overview
 
-ReDyne is a comprehensive, native iOS application for reverse engineering and analyzing Mach-O binaries (dylibs, frameworks, executables). Built from the ground up with production-grade C/Objective-C/Swift, it brings desktop-class binary analysis capabilities to iOS devices.
+ReDyne is a comprehensive, native iOS application for reverse engineering and analyzing Mach-O binaries (dylibs, frameworks, executables). Its Swift and Objective-C app calls a Rust static library through the project's native headers.
 
 ### Why ReDyne?
 
-- **Production-Grade**: ~38,100 LOC, zero build errors, zero warnings
 - **Native iOS**: Optimized for iPhone and iPad with adaptive layouts
-- **High Performance**: C-based parsing engines with bounds-checked, hardened parsers
+- **High Performance**: Rust parsers with bounded reads and native static linking
 - **Comprehensive**: 15+ analysis modules covering every aspect of Mach-O binaries
 - **Modern Binary Support**: Full iOS 15+ chained fixups, Swift metadata, ARM64e
 - **Security Analysis**: Binary security posture with 18 inspection rules
@@ -205,8 +204,8 @@ ReDyne is a comprehensive, native iOS application for reverse engineering and an
 │  BinaryParserService • DisassemblerService          │
 │  ObjCParserBridge • EnhancedFilePicker              │
 ├─────────────────────────────────────────────────────┤
-│               Core Parsing Layer (C)                │
-│  15 Modules • Bounds-Checked • Warning System       │
+│               Core Parsing Layer (Rust)             │
+│  16 Modules • Bounds-Checked • Warning System       │
 │  MachOHeader • DisassemblyEngine • SymbolTable      │
 │  DyldInfo • ChainedFixups • SecurityAnalyzer        │
 │  ObjCParser • SwiftMetadata • PseudocodeGenerator   │
@@ -214,22 +213,24 @@ ReDyne is a comprehensive, native iOS application for reverse engineering and an
 └─────────────────────────────────────────────────────┘
 ```
 
-**Core Parsing (C) — 15 modules**
-- `MachOHeader.c` — Mach-O header/command parsing with 30+ LC_* types
-- `DisassemblyEngine.c` — ARM64 instruction decoding (100+ types)
-- `SymbolTable.c` — Symbol table parsing with 500K cap
-- `DyldInfo.c` — Dyld bind/rebase/export with depth-limited recursion
-- `ChainedFixups.c` — iOS 15+ chained fixups (ARM64E, PTR_64)
-- `SecurityAnalyzer.c` — Binary security posture analysis
-- `SwiftMetadata.c` — Swift 5 type/protocol/field metadata
-- `ObjCParser.c` — Objective-C runtime analysis
-- `CodeSignature.c` — Code signature and entitlements
-- `ControlFlowGraph.c` — CFG construction and optimization
-- `PseudocodeGenerator.c` — High-level code reconstruction
-- `StringExtractor.c` — C-string and CFString extraction
-- `ARM64InstructionDecoder.c` — Instruction set decoder
-- `RelocationInfo.c` — Relocation data parsing
-- `ClassDumpC.c` — Objective-C class dumping
+**Core parsing modules in `ReDyne/Core/src`**
+
+- `macho.rs` — Mach-O header/command parsing with 30+ LC_* types
+- `disasm.rs` — ARM64 instruction decoding (100+ types)
+- `symbols.rs` — Symbol table parsing with 500K cap
+- `dyld.rs` — Dyld bind/rebase/export with depth-limited recursion
+- `chained.rs` — iOS 15+ chained fixups (ARM64E, PTR_64)
+- `security.rs` — Binary security posture analysis
+- `swift_metadata.rs` — Swift 5 type/protocol/field metadata
+- `objc.rs` — Objective-C runtime analysis
+- `codesign.rs` — Code signature and entitlements
+- `cfg.rs` — CFG construction and optimization
+- `pseudocode.rs` — High-level code reconstruction
+- `strings.rs` — C-string and CFString extraction
+- `decoder.rs` — Instruction set decoder
+- `reloc.rs` — Relocation data parsing
+- `class_dump.rs` — Objective-C class dumping
+- `types.rs` — symbol-based type reconstruction
 
 **Services (Swift) — 16 services**
 - `SwiftDemangler.swift` — Swift/C++ symbol demangling
@@ -247,10 +248,10 @@ ReDyne is a comprehensive, native iOS application for reverse engineering and an
 
 ### Design Principles
 
-- **Hardened Parsers**: All C code has bounds checking, fread validation, safety caps
+- **Hardened Parsers**: Rust parsers use bounded reads for untrusted file offsets
 - **Zero Trust Input**: Every file offset validated before reading
 - **Graceful Degradation**: Parse failures generate warnings, not crashes
-- **Memory Safety**: Proper ownership contracts across C/ObjC/Swift boundaries
+- **Memory Safety**: Proper ownership contracts across the Rust, Objective-C and Swift boundaries
 - **Accessibility**: Dynamic Type, VoiceOver labels, accessibility traits
 
 ---
@@ -274,9 +275,10 @@ ReDyne is a comprehensive, native iOS application for reverse engineering and an
    cd ReDyne
    ```
 
-2. **Open in Xcode**
+2. **Install the Rust targets and open the Xcode project**
    ```bash
-   open ReDyne.xcodeproj
+   rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+   open ReDyne/ReDyne.xcodeproj
    ```
 
 3. **Configure Signing**
@@ -288,7 +290,8 @@ ReDyne is a comprehensive, native iOS application for reverse engineering and an
    - Press `Cmd+R` to build and run
 
 ### Requirements for Building
-- Xcode 15.0+
+- Xcode with the iOS 26.2 SDK or later
+- Rust and Cargo installed with rustup
 - macOS 14.0+ (Sonoma)
 - Active Apple account (for device testing)
 
@@ -353,8 +356,7 @@ Tap the magnifying glass to search across all analysis data — symbols, strings
 ## Statistics
 
 **Codebase:**
-- ~38,100 lines of C/Objective-C/Swift
-- 15 C parsing modules
+- 16 native analysis modules implemented in Rust
 - 16 Swift service modules
 - 28 view controllers
 - 15 analysis types
@@ -442,7 +444,7 @@ Contributions are welcome! Here's how you can help:
 5. Open a Pull Request
 
 ### Code Style
-- C code: bounds-checked, RAII, clear ownership, `safe_strncpy` patterns
+- Rust core: bounded parsing and explicit ownership at the C ABI
 - Swift: camelCase, protocol-oriented, Constants.Colors for theming
 - Accessibility: VoiceOver labels on all interactive elements
 - No force-unwraps in production code paths

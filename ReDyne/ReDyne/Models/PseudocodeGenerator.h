@@ -84,7 +84,7 @@ struct Expression {
         } constant;
         
         struct {
-            char name[32];
+            char name[256];
             int version;
         } variable;
         
@@ -152,7 +152,7 @@ struct Statement {
     
     union {
         struct {
-            char varName[32];
+            char varName[256];
             Expression *value;
         } assignment;
         

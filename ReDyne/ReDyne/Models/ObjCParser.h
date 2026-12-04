@@ -98,6 +98,8 @@ typedef struct ObjCIvarInfo {
 
 typedef struct ObjCProtocolInfo {
     char name[128];
+    uint32_t protocol_count;
+    char **protocols;
     int method_count;
     ObjCMethodInfo *methods;
 } ObjCProtocolInfo;
