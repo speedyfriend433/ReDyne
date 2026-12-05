@@ -19,3 +19,17 @@ swiftc -module-cache-path "$analysis_test_dir/swift-cache" -IReDyne/Models \
 "$analysis_test_dir/service-tests"
 
 sh Tests/Native/run-navigation-history.sh
+
+# In an unsandboxed process Foundation can report a scope for an ordinary file URL.
+bundle="$analysis_test_dir/FileAccessTests.app"
+binary="$bundle/Contents/MacOS/file-access-tests"
+mkdir -p "$bundle/Contents/MacOS"
+plist="$bundle/Contents/Info.plist"
+plutil -create xml1 "$plist"
+plutil -insert CFBundleIdentifier -string com.jian.ReDyne.FileAccessTests "$plist"
+plutil -insert CFBundleExecutable -string file-access-tests "$plist"
+plutil -insert CFBundlePackageType -string APPL "$plist"
+swiftc -module-cache-path "$analysis_test_dir/swift-cache" \
+    ReDyne/Services/BinaryFileAccess.swift Tests/Native/BinaryFileAccessTests.swift -o "$binary"
+codesign --force --sign - --entitlements Scripts/ReDyne-macOS.entitlements "$bundle"
+"$binary"

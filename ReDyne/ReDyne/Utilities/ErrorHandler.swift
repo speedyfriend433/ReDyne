@@ -57,7 +57,7 @@ enum ReDyneError: LocalizedError {
         case .unsupportedArchitecture:
             return "Only ARM64 and x86_64 architectures are currently supported."
         case .fileAccessDenied:
-            return "Grant file access permissions in Settings."
+            return "Select the file again. If it still cannot be opened, check that you have permission to read it."
         case .outOfMemory:
             return "Close other apps to free up memory and try again."
         }

@@ -67,7 +67,7 @@ import Combine
                 sceneDelegateWrapper: sceneDelegateWrapper,
                 onFileSelected: { [weak self] url in
                     print("📁 SwiftUI file selected: \(url)")
-                    self?.handleSwiftUIFileSelection(url)
+                    self?.processFile(at: url)
                 }
             )
             print("SwiftUI file picker initialized successfully")
@@ -332,28 +332,43 @@ import Combine
     
     // MARK: - File Processing
     
-    private func processFile(at url: URL, addToRecent: Bool = true) {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            ErrorHandler.showError(ReDyneError.invalidFile, in: self)
+    private func processFile(at url: URL, addToRecent: Bool = true, recentIndex: IndexPath? = nil) {
+        let access = BinaryFileAccess(url)
+        do {
+            let size = try access.readableSize()
+            guard size <= Constants.File.maxFileSize else {
+                throw ReDyneError.fileTooLarge(size: size, limit: Constants.File.maxFileSize)
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoPermission || error.code == .fileWriteNoPermission {
+            ErrorHandler.showError(ReDyneError.fileAccessDenied, in: self)
+            return
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            if let recentIndex {
+                showFileNotFoundAlert(at: recentIndex)
+            } else {
+                ErrorHandler.showError(error, in: self)
+            }
+            return
+        } catch {
+            ErrorHandler.showError(error, in: self)
             return
         }
-        
-        do {
-            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            if let fileSize = attributes[.size] as? Int64, fileSize > Constants.File.maxFileSize {
-                ErrorHandler.showError(ReDyneError.fileTooLarge(size: fileSize, limit: Constants.File.maxFileSize), in: self)
-                return
+
+        if addToRecent || recentIndex != nil {
+            let key = recentIndex.map { recentFiles[$0.row] } ?? url.path
+            do {
+                // Replacing the bookmark also refreshes stale and legacy bookmarks.
+                UserDefaults.standard.saveFileBookmark(try access.bookmark(), for: key)
+            } catch {
+                ErrorHandler.log(error)
             }
-        } catch {
-            ErrorHandler.log(error)
         }
-        
         if addToRecent {
             UserDefaults.standard.addRecentFile(url.path)
             loadRecentFiles()
         }
-        
-        let decompileVC = DecompileViewController(fileURL: url)
+
+        let decompileVC = DecompileViewController(fileAccess: access)
         navigationController?.pushViewController(decompileVC, animated: true)
     }
 }
@@ -406,45 +421,9 @@ extension FilePickerViewController: UITableViewDelegate {
         
         let path = recentFiles[indexPath.row]
         
-        if let bookmarkData = UserDefaults.standard.getFileBookmark(for: path) {
-            do {
-                var isStale = false
-                let url = try URL(
-                    resolvingBookmarkData: bookmarkData,
-                    options: .withoutUI,
-                    relativeTo: nil,
-                    bookmarkDataIsStale: &isStale
-                )
-                
-                guard url.startAccessingSecurityScopedResource() else {
-                    showFileNotFoundAlert(at: indexPath)
-                    return
-                }
-                
-                if isStale {
-                    if let newBookmarkData = try? url.bookmarkData(
-                        options: .minimalBookmark,
-                        includingResourceValuesForKeys: nil,
-                        relativeTo: nil
-                    ) {
-                        UserDefaults.standard.saveFileBookmark(newBookmarkData, for: path)
-                    }
-                }
-                
-                processFile(at: url, addToRecent: false)
-                
-                return
-            } catch {
-                ErrorHandler.log(error)
-            }
-        }
-        
-        let url = URL(fileURLWithPath: path)
-        if FileManager.default.fileExists(atPath: path) {
-            processFile(at: url, addToRecent: false)
-        } else {
-            showFileNotFoundAlert(at: indexPath)
-        }
+        let bookmark = UserDefaults.standard.getFileBookmark(for: path)
+        let url = bookmark.flatMap { try? BinaryFileAccess.resolveBookmark($0) } ?? URL(fileURLWithPath: path)
+        processFile(at: url, addToRecent: false, recentIndex: indexPath)
     }
     
     private func showFileNotFoundAlert(at indexPath: IndexPath) {
@@ -491,11 +470,7 @@ extension FilePickerViewController: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
         
-        if UserDefaults.standard.useLegacyFilePicker {
-            confirmAndProcessFile(at: url)
-        } else {
-            showOpenConfirmation(for: url)
-        }
+        handlePickerSelection(url)
     }
     
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
@@ -512,7 +487,7 @@ extension FilePickerViewController: UIDocumentPickerDelegate {
         )
         
         alert.addAction(UIAlertAction(title: "Open", style: .default) { [weak self] _ in
-            self?.confirmAndProcessFile(at: url)
+            self?.processFile(at: url)
         })
         
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -520,67 +495,21 @@ extension FilePickerViewController: UIDocumentPickerDelegate {
         present(alert, animated: true)
     }
     
-    private func confirmAndProcessFile(at url: URL) {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            ErrorHandler.showError(ReDyneError.invalidFile, in: self)
+    private func handlePickerSelection(_ url: URL) {
+        #if !targetEnvironment(macCatalyst)
+        if !UserDefaults.standard.useLegacyFilePicker {
+            showOpenConfirmation(for: url)
             return
         }
-
-        // Handle different behavior for asCopy modes
-        if UserDefaults.standard.useLegacyFilePicker {
-            let isInAppContainer = url.path.contains("/Containers/Data/Application/") && 
-                                  (url.path.contains("-Inbox/") || url.path.contains("/Documents/"))
-            
-            print("🔍 File path: \(url.path)")
-            print("🔍 Is in app container: \(isInAppContainer)")
-
-            if isInAppContainer {
-                print("File in app container, processing directly")
-                processFile(at: url)
-                return
-            }
-        }
-
-        print("Attempting security-scoped resource access")
-        guard url.startAccessingSecurityScopedResource() else {
-            ErrorHandler.showError(ReDyneError.fileAccessDenied, in: self)
-            return
-        }
-
-        do {
-            let bookmarkData = try url.bookmarkData(
-                options: .minimalBookmark,
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            UserDefaults.standard.saveFileBookmark(bookmarkData, for: url.path)
-        } catch {
-            ErrorHandler.log(error)
-        }
-
+        #endif
         processFile(at: url)
     }
-    
+
     private func getFileSize(at url: URL) -> String {
-        do {
-            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-            if let size = attributes[.size] as? Int64 {
-                let formatter = ByteCountFormatter()
-                formatter.allowedUnits = [.useKB, .useMB, .useGB]
-                formatter.countStyle = .file
-                return formatter.string(fromByteCount: size)
-            }
-        } catch {
-            return "Unknown"
-        }
-        return "Unknown"
+        guard let size = try? BinaryFileAccess(url).readableSize() else { return "Unknown" }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 
-    // MARK: - SwiftUI File Picker Handling
-
-    private func handleSwiftUIFileSelection(_ url: URL) {
-        confirmAndProcessFile(at: url)
-    }
 }
 
 // MARK: - SwiftUI File Picker Controller
@@ -688,11 +617,7 @@ extension FilePickerViewController: UIDropInteractionDelegate {
                   let url = urls.first as? URL else { return }
             
             DispatchQueue.main.async {
-                if UserDefaults.standard.useLegacyFilePicker {
-                    self.confirmAndProcessFile(at: url)
-                } else {
-                    self.showOpenConfirmation(for: url)
-                }
+                self.handlePickerSelection(url)
             }
         }
     }

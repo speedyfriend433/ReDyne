@@ -48,14 +48,15 @@ class DecompileViewController: UIViewController {
     
     // MARK: - Properties
     
-    private let fileURL: URL
+    private let fileAccess: BinaryFileAccess
+    private var fileURL: URL { fileAccess.url }
     private var decompileTask: DispatchWorkItem?
     private var disassembleTask: DispatchWorkItem?
     
     // MARK: - Initialization
     
-    init(fileURL: URL) {
-        self.fileURL = fileURL
+    init(fileAccess: BinaryFileAccess) {
+        self.fileAccess = fileAccess
         super.init(nibName: nil, bundle: nil)
     }
     
