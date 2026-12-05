@@ -14,7 +14,9 @@ The ARM64 slice of `AllFLEXing.dylib` was checked by comparing declaration names
 | Categories | 42 | 34 | 42 |
 | Protocols | 51 | 51 | 51 |
 
-All 257 names match. The earlier output gave 20 categories an unknown owner and merged eight entries. The exporter now reads classic dyld binds and defined symbols to recover owners. It reads non-lazy metadata lists, deduplicates repeated pointers and supplements partial metadata with section-defined symbols. Ordinary strings and undefined imports cannot create class declarations. The sample header grew from 237,422 to 247,189 bytes, including 49 additional method declarations and 106 additional property declarations.
+All 257 names match. A second check compared the method kind, owning class and selector for each uniquely named implementation in the tool output. All 3,150 combinations appear in the header when category methods are counted under their owning class. Thirteen declaration lines still contain an unresolved `unknown_type`.
+
+The earlier output gave 20 categories an unknown owner and merged eight entries. The exporter now reads classic dyld binds and defined symbols to recover owners. It reads non-lazy metadata lists, deduplicates repeated pointers and supplements partial metadata with section-defined symbols. Ordinary strings and undefined imports cannot create class declarations. The sample header grew from 237,422 to 247,189 bytes, including 49 additional method declarations and 106 additional property declarations.
 
 A compiler-built fixture covers a protocol property, an optional method, a class property, an ivar and two categories with the same name on different imported classes. The fixture also passes after removing local symbols. Original header filenames, comments, macros and source absent from the binary cannot be recovered. The inventory comparison establishes declaration coverage for this slice. Member fidelity across other binaries and pointer formats remains open.
 
@@ -43,7 +45,7 @@ Small Mach-O slices now use one bounded read for header inspection. Larger slice
 
 The analysis screens use UIKit in Swift. Class summary labels adapt to accessibility text sizes. Pseudocode statistics wrap and align with the code, and the function detail screen uses one scroll view. The function picker shows each row's address and instruction count. Pseudocode settings expose type display, address display and branch structuring.
 
-Hosted Mac Catalyst tests checked the class summary and pseudocode views at 320, 390 and 1,024 points with standard and accessibility text. They check label fit, alignment and available code space. A compact pseudocode rendering was also inspected. Physical iPhone and iPad interaction and VoiceOver remain separate coverage items.
+Hosted Mac Catalyst tests checked the class summary and pseudocode views at 320, 390 and 1,024 points with standard and accessibility text. They check label fit, alignment and available code space. A compact pseudocode rendering was also inspected. A hosted integration check opened a compiler-built dylib through the app services, rendered the combined and per-class headers, and lifted both return paths of the selected function. Physical iPhone and iPad interaction and VoiceOver remain separate coverage items.
 
 ## Roadmap
 
@@ -59,6 +61,7 @@ Hosted Mac Catalyst tests checked the class summary and pseudocode views at 320,
 
 | Date | Milestone |
 | --- | --- |
+| December 5, 2026 | Published version 2.3.0 with a universal Mac Catalyst app and unsigned iOS IPA. Both downloaded archives matched the published SHA-256 files. [GitHub release](https://github.com/speedyfriend433/ReDyne/releases/tag/2.3.0) |
 | December 5, 2026 | Verified Objective-C inventory, added header export and function selection, optimized class dumping and pseudocode generation, and added native and layout regression coverage. |
 | Earlier baseline | The Rust engine powers the iOS and Mac Catalyst apps. Release 2.2.2 corrected the repeated file-access prompt on macOS. Commit `a4a4599` removed retired native sources. |
 
