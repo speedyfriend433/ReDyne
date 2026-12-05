@@ -8,10 +8,10 @@ ReDyne now features an **enterprise-level pseudocode generation system** that co
 
 The pseudocode generation system is built in three layers:
 
-### 1. Core Engine (C Layer)
-**Location**: `ReDyne/Models/PseudocodeGenerator.{h,c}`
+### 1. Rust core
 
-The C-based core engine provides:
+The Swift service calls the Rust implementation in `Core/src/pseudocode.rs` and `Core/src/pseudocode/native.rs` through the C declarations in `ReDyne/Models/PseudocodeGenerator.h`.
+
 - **Intermediate Representation (IR)**: Abstract syntax tree for expressions and statements
 - **Type System**: Type inference with support for primitives, pointers, structs, arrays
 - **Expression Tree**: Binary/unary operations, memory access, function calls, casts

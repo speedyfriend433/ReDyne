@@ -247,67 +247,6 @@ typedef NS_ENUM(NSInteger, ReDyneBinaryParserError) {
     return valid;
 }
 
-+ (NSDictionary *)quickInfoForFileAtPath:(NSString *)filePath {
-    MachOContext *ctx = macho_open([filePath UTF8String], NULL);
-    if (!ctx) return nil;
-    
-    if (!macho_parse_header(ctx)) {
-        macho_close(ctx);
-        return nil;
-    }
-    
-    NSDictionary *info = @{
-        @"cpuType": [NSString stringWithUTF8String:macho_cpu_type_string(ctx->header.cputype)],
-        @"fileType": [NSString stringWithUTF8String:macho_filetype_string(ctx->header.filetype)],
-        @"is64Bit": @(ctx->header.is_64bit),
-        @"fileSize": @(ctx->file_size),
-        @"isEncrypted": @(ctx->is_encrypted)
-    };
-    
-    macho_close(ctx);
-    return info;
-}
-
-+ (NSArray<SymbolModel *> *)extractSymbolsFromPath:(NSString *)filePath error:(NSError **)error {
-    MachOContext *macho_ctx = macho_open([filePath UTF8String], NULL);
-    if (!macho_ctx) {
-        if (error) {
-            *error = [NSError errorWithDomain:ReDyneBinaryParserErrorDomain
-                                         code:ReDyneBinaryParserErrorInvalidFile
-                                     userInfo:@{NSLocalizedDescriptionKey: @"Failed to open file"}];
-        }
-        return nil;
-    }
-    
-    if (!macho_parse_header(macho_ctx) || !macho_parse_load_commands(macho_ctx)) {
-        macho_close(macho_ctx);
-        if (error) {
-            *error = [NSError errorWithDomain:ReDyneBinaryParserErrorDomain
-                                         code:ReDyneBinaryParserErrorParsingFailed
-                                     userInfo:@{NSLocalizedDescriptionKey: @"Failed to parse Mach-O"}];
-        }
-        return nil;
-    }
-    
-    SymbolTableContext *sym_ctx = symbol_table_create(macho_ctx);
-    if (!sym_ctx || !symbol_table_parse(sym_ctx)) {
-        if (sym_ctx) symbol_table_free(sym_ctx);
-        macho_close(macho_ctx);
-        return @[];
-    }
-    
-    NSMutableArray *symbols = [NSMutableArray array];
-    for (uint32_t i = 0; i < sym_ctx->symbol_count; i++) {
-        SymbolModel *sym = [self createSymbolModelFromInfo:&sym_ctx->symbols[i]];
-        [symbols addObject:sym];
-    }
-    
-    symbol_table_free(sym_ctx);
-    macho_close(macho_ctx);
-    
-    return symbols;
-}
-
 #pragma mark - Private Helper Methods
 
 + (MachOHeaderModel *)createHeaderModelFromContext:(MachOContext *)ctx {

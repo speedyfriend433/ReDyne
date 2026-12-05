@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 class BinaryPatchDashboardViewController: UIViewController {
     

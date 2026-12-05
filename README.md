@@ -20,7 +20,7 @@
 
 ## Overview
 
-ReDyne is an iOS and Mac Catalyst application for reverse engineering and analyzing Mach-O binaries (dylibs, frameworks, executables). Its Swift and Objective-C app calls a Rust static library through the project's native headers.
+ReDyne is an iOS and Mac Catalyst application for reverse engineering and analyzing Mach-O binaries (dylibs, frameworks, executables). Xcode links the Rust engine, `libredyne_core.a`, into both apps. Swift and Objective-C call it through C headers in `ReDyne/ReDyne/Models`. The two C source files under `ReDyne/Tests` and `ReDyne/Fuzz` exercise that interface.
 
 ### AllFLEXing benchmark
 
@@ -222,7 +222,7 @@ An earlier full-parser benchmark measured **2.78 ms in C** and **0.73 ms in Rust
 ├─────────────────────────────────────────────────────┤
 │               Bridge Layer (Objective-C)            │
 │  BinaryParserService • DisassemblerService          │
-│  ObjCParserBridge • EnhancedFilePicker              │
+│  ObjCParserBridge                                   │
 ├─────────────────────────────────────────────────────┤
 │               Core Parsing Layer (Rust)             │
 │  16 Modules • Bounds-Checked • Warning System       │

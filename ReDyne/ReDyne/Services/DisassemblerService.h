@@ -19,10 +19,6 @@ typedef void (^DisassemblyProgressBlock)(NSString *status, float progress);
 + (NSArray<FunctionModel *> *)extractFunctionsFromInstructions:(NSArray<InstructionModel *> *)instructions
                                                         symbols:(NSArray<SymbolModel *> *)symbols;
 
-+ (nullable NSString *)generatePseudocodeForFunction:(FunctionModel *)function;
-
-+ (nullable NSString *)buildCFGForFunction:(FunctionModel *)function;
-
 @end
 
 NS_ASSUME_NONNULL_END

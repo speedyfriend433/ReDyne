@@ -232,13 +232,4 @@ extension Constants {
             return "\(minutes)m \(seconds)s"
         }
     }
-
-    // MARK: - Debug Utilities
-
-    static func logFilePickerMode() {
-        let mode = UserDefaults.standard.useLegacyFilePicker ? "Legacy (Enhanced)" : "Modern"
-        let enhancedActive = EnhancedFilePicker.isActive()
-        print("File Picker Mode: \(mode), Enhanced Active: \(enhancedActive)")
-    }
 }
-

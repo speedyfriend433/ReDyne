@@ -79,7 +79,6 @@ import Combine
         setupActions()
         setupDragAndDrop()
         loadRecentFiles()
-        configureFilePickerMode()
         setupShareNotificationObserver()
 
         navigationItem.rightBarButtonItem = UIBarButtonItem(
@@ -179,22 +178,10 @@ import Combine
     }
     
     private func updateInfoLabel() {
-        let mode = UserDefaults.standard.useLegacyFilePicker ? "Legacy (Enhanced)" : "Modern"
+        let mode = UserDefaults.standard.useLegacyFilePicker ? "Legacy" : "Modern"
         infoLabel.text = "Select a dylib or Mach-O binary to decompile\n💡 Tip: You can drag & drop files here!\n\n File Picker Mode: \(mode)"
     }
 
-    private func configureFilePickerMode() {
-        if UserDefaults.standard.useLegacyFilePicker {
-            EnhancedFilePicker.enable()
-        } else {
-            EnhancedFilePicker.disable()
-        }
-
-        #if DEBUG
-        Constants.logFilePickerMode()
-        #endif
-    }
-    
     // MARK: - Setup
     
     private func setupUI() {
@@ -299,10 +286,9 @@ import Combine
         let isLegacy = UserDefaults.standard.useLegacyFilePicker
         UserDefaults.standard.useLegacyFilePicker = !isLegacy
 
-        configureFilePickerMode()
-
-        let newMode = !isLegacy ? "Legacy (Enhanced)" : "Modern"
-        let message = "File picker changed to \(newMode) mode.\n\nLegacy mode: Enhanced file access with broader compatibility.\nModern mode: Standard iOS file picker."
+        let message = isLegacy
+            ? "The modern picker opens files in place."
+            : "The legacy picker imports a copy of each file."
 
         let alert = UIAlertController(
             title: "File Picker Updated",

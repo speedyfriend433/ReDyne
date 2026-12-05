@@ -22,8 +22,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
 │  ┌──────────────────────────┐  ┌─────────────────────────────┐ │
 │  │ BinaryParserService      │  │ DisassemblerService         │ │
 │  │ - parseBinary()          │  │ - disassembleFile()         │ │
-│  │ - extractSymbols()       │  │ - extractFunctions()        │ │
-│  │ - isValidMachO()         │  │ - generatePseudocode()      │ │
+│  │ - isValidMachO()         │  │ - extractFunctions()        │ │
 │  └──────────────────────────┘  └─────────────────────────────┘ │
 │         │                              │                         │
 │         │        ┌─────────────────────┘                         │
@@ -143,8 +142,7 @@ ReDyne is a sophisticated iOS application for decompiling and analyzing dynamic 
 - **Responsibilities**:
   - Load code sections
   - Disassemble instructions
-  - Extract functions
-  - Generate pseudocode
+  - Group decoded instructions into functions
 - **Key Methods**:
   ```objc
   + (NSArray<InstructionModel *> *)disassembleFileAtPath:(NSString *)filePath
