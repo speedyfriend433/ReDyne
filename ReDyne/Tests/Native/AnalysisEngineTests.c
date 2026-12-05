@@ -1,10 +1,12 @@
 #include "PseudocodeGenerator.h"
 #include "ClassDumpC.h"
 #include "ObjCParser.h"
+#include "SymbolTable.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <mach-o/loader.h>
+#include <mach-o/nlist.h>
 #include <mach-o/fat.h>
 #include <libkern/OSByteOrder.h>
 #include <unistd.h>
@@ -234,4 +236,93 @@ static void test_runtime(void) {
     }
 }
 
-int main(void) { test_encodings(); test_pseudocode(); test_runtime(); puts("Analysis engine tests passed"); }
+static void test_partial_metadata_and_symbols(void) {
+    unsigned char data[2048];
+    make_fixture(data, false, false);
+    struct mach_header_64 mh;
+    memcpy(&mh, data, sizeof(mh));
+    size_t table = sizeof(mh) + mh.sizeofcmds;
+    struct symtab_command cmd = { .cmd = LC_SYMTAB, .cmdsize = sizeof(cmd), .symoff = 0x660,
+        .nsyms = 2, .stroff = 0x700, .strsize = 100 };
+    memcpy(data + table, &cmd, sizeof(cmd));
+    mh.ncmds++;
+    mh.sizeofcmds += sizeof(cmd);
+    memcpy(data, &mh, sizeof(mh));
+
+    const char names[] = "\0_OBJC_CLASS_$_DefinedOnly\0_OBJC_CLASS_$_Imported";
+    memcpy(data + cmd.stroff, names, sizeof(names));
+    struct nlist_64 entries[2] = {
+        { .n_un.n_strx = 1, .n_type = N_SECT | N_EXT, .n_sect = 1, .n_value = VA(0x200) },
+        { .n_un.n_strx = sizeof("_OBJC_CLASS_$_DefinedOnly") + 1, .n_type = N_UNDF | N_EXT }
+    };
+    memcpy(data + cmd.symoff, entries, sizeof(entries));
+    // Exercise non-lazy metadata and a repeated pointer to the same class.
+    struct section_64 sec;
+    size_t sectionOffset = sizeof(mh) + sizeof(struct segment_command_64);
+    memcpy(&sec, data + sectionOffset, sizeof(sec));
+    memcpy(sec.sectname, "__objc_nlclslist", 16);
+    sec.size = 16;
+    memcpy(data + sectionOffset, &sec, sizeof(sec));
+    put64(data, 0x208, VA(0x240));
+
+    char path[] = "/private/tmp/redyne-partial-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0 && write(fd, data, sizeof(data)) == sizeof(data));
+    close(fd);
+    class_dump_result_t *result = class_dump_binary(path);
+    assert(result && result->classCount == 2);
+    char *header = class_dump_render_header(result);
+    contains(header, "@interface Fixture");
+    contains(header, "@interface DefinedOnly");
+    assert(!strstr(header, "Imported"));
+    free(header);
+    class_dump_free_result(result);
+    unlink(path);
+}
+
+static void test_compiled_headers(const char *path) {
+    char *header = class_dump_generate_header(path);
+    assert(header);
+    contains(header, "@interface FixtureOwner : NSObject");
+    contains(header, "@protocol FixtureProtocol");
+    contains(header, "int _value;");
+    contains(header, "@property (class, readonly, nonatomic) int capacity;");
+    contains(header, "@property (readonly, nonatomic) int value;");
+    contains(header, "@optional\n- (void)resetValue;");
+    contains(header, "@interface NSString (FixtureExtras)");
+    contains(header, "@interface NSArray (FixtureExtras)");
+    contains(header, "- (int)fixtureLength;");
+    contains(header, "- (int)fixtureCount;");
+    assert(!strstr(header, "@interface FabricatedFromLiteral"));
+    assert(!strstr(header, "@interface NSObject\n"));
+    free(header);
+
+    MachOContext *file = macho_open(path, NULL);
+    assert(file && macho_parse_header(file) && macho_parse_load_commands(file));
+    assert(macho_extract_segments(file) && macho_extract_sections(file));
+    SymbolTableContext *symbols = symbol_table_create(file);
+    assert(symbols && symbol_table_parse(symbols));
+    int32_t index = symbol_table_find_by_name(symbols, "_fixture_multi_exit");
+    assert(index >= 0);
+    uint64_t start = symbols->symbols[index].address;
+    DisassemblyContext *disasm = disasm_create(file);
+    assert(disasm && disasm_load_section(disasm, "__text") && disasm_all(disasm));
+    int32_t first = disasm_find_by_address(disasm, start);
+    assert(first >= 0 && (uint32_t)first + 4 < disasm->instruction_count);
+    assert(disasm->instructions[first].is_function_start);
+    assert(!disasm->instructions[first + 2].is_function_end); // early RET
+    assert(disasm->instructions[first + 4].is_function_end); // final RET
+    disasm_free(disasm);
+    symbol_table_free(symbols);
+    macho_close(file);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    test_encodings();
+    test_pseudocode();
+    test_runtime();
+    test_partial_metadata_and_symbols();
+    test_compiled_headers(argv[1]);
+    puts("Analysis engine tests passed");
+}

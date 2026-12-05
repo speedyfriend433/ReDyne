@@ -2,7 +2,7 @@
 //! header exporter share the same parser for absolute and relative method lists.
 use super::abi::*;
 use super::types::{c_array, c_string, fixed, free, items, release_strings, section_name, Image};
-use std::ptr;
+use std::{collections::HashSet, ptr};
 
 #[derive(Default)]
 pub(super) struct Method {
@@ -20,6 +20,7 @@ pub(super) struct Entity {
     pub protocols: Vec<String>,
     pub methods: Vec<Method>,
     pub properties: Vec<(String, String)>,
+    pub class_properties: Vec<(String, String)>,
     pub ivars: Vec<(String, String, u64)>,
 }
 #[derive(Default)]
@@ -32,7 +33,6 @@ pub(super) struct Runtime {
 struct Parser<'a, 'b> {
     image: &'a Image<'b>,
     segments: &'a [SegmentInfo],
-    sections: &'a [SectionInfo],
     // Bound expansion when many records point to the same metadata list.
     remaining: usize,
 }
@@ -190,10 +190,12 @@ impl<'a, 'b> Parser<'a, 'b> {
             address: va,
             methods: self.methods(self.word(ro + 32), false, false),
             properties: self.properties(self.word(ro + 64)),
+            class_properties: Vec::new(),
             ivars: self.ivars(self.word(ro + 48)),
             protocols: self.protocols(self.word(ro + 40)),
         };
         if let Some(meta) = self.ro(self.word(cl)) {
+            e.class_properties = self.properties(self.word(meta + 64));
             e.methods
                 .extend(self.methods(self.word(meta + 32), true, false));
         }
@@ -214,6 +216,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         Some(Entity {
             name,
             parent,
+            address: va & 0x0000_ffff_ffff_ffff,
             methods,
             protocols: self.protocols(self.word(p + 32)),
             properties: self.properties(self.word(p + 40)),
@@ -237,9 +240,44 @@ impl<'a, 'b> Parser<'a, 'b> {
             name,
             methods,
             protocols: self.protocols(self.word(p + 16)),
+            properties: self.properties(self.word(p + 56)),
+            class_properties: if self.image.u32(p + 64).unwrap_or(0) >= 96 && self.image.fits(p, 96)
+            {
+                self.properties(self.word(p + 88))
+            } else {
+                Vec::new()
+            },
             ..Entity::default()
         })
     }
+}
+
+pub(super) fn categories_from_symbols(
+    image: &Image<'_>,
+    segments: &[SegmentInfo],
+    candidates: Vec<(u64, String, String)>,
+) -> Vec<Entity> {
+    let mut parser = Parser {
+        image,
+        segments,
+        remaining: 300_000,
+    };
+    let mut recovered = Vec::new();
+    for (address, owner, name) in candidates {
+        // Property and method list symbols can share the category prefix. Verify
+        // the category_t name pointer before treating the address as a record.
+        let Some(off) = parser.offset(address) else {
+            continue;
+        };
+        if parser.text(parser.word(off)) != name {
+            continue;
+        }
+        if let Some(mut entity) = parser.category(address) {
+            entity.parent = owner;
+            recovered.push(entity);
+        }
+    }
+    recovered
 }
 
 pub(super) fn parse(
@@ -250,14 +288,19 @@ pub(super) fn parse(
     let mut parser = Parser {
         image,
         segments,
-        sections,
         remaining: 300_000,
     };
     let mut result = Runtime::default();
-    for section in parser.sections {
-        let section_kind = if section_name(&section.sectname, b"__objc_classlist") {
+    let mut seen = HashSet::new();
+    for section in sections {
+        let section_kind = if section_name(&section.sectname, b"__objc_classlist")
+            || section_name(&section.sectname, b"__objc_nlclslist")
+        {
             0
-        } else if section_name(&section.sectname, b"__objc_catlist") {
+        } else if section_name(&section.sectname, b"__objc_catlist")
+            || section_name(&section.sectname, b"__objc_nlcatlist")
+            || section_name(&section.sectname, b"__objc_catlist2")
+        {
             1
         } else if section_name(&section.sectname, b"__objc_protolist") {
             2
@@ -272,10 +315,13 @@ pub(super) fn parse(
             continue;
         }
         for i in 0..count {
+            let va = parser.word(start + i * 8) & 0x0000_ffff_ffff_ffff;
+            if va == 0 || !seen.insert((section_kind, va)) {
+                continue;
+            }
             if !parser.consume(1) {
                 return result;
             }
-            let va = parser.word(start + i * 8);
             match section_kind {
                 0 => {
                     if let Some(e) = parser.class(va) {
@@ -314,7 +360,10 @@ unsafe fn section(ctx: *const MachOContext, name: &[u8]) -> Option<SectionInfo> 
 pub unsafe extern "C" fn objc_has_runtime_data(ctx: *const MachOContext) -> bool {
     [
         b"__objc_classlist".as_slice(),
+        b"__objc_nlclslist",
         b"__objc_catlist",
+        b"__objc_nlcatlist",
+        b"__objc_catlist2",
         b"__objc_protolist",
     ]
     .into_iter()
@@ -322,10 +371,31 @@ pub unsafe extern "C" fn objc_has_runtime_data(ctx: *const MachOContext) -> bool
 }
 #[no_mangle]
 pub unsafe extern "C" fn objc_get_class_count(ctx: *const MachOContext) -> i32 {
-    section(ctx, b"__objc_classlist")
-        .map(|s| s.size / 8)
-        .filter(|&n| n <= 100000)
-        .unwrap_or(0) as i32
+    let Some(ctx) = ctx.as_ref() else { return 0 };
+    let Some(im) = Image::file(ctx.file, ctx.file_size as u64, ctx.header.is_swapped) else {
+        return 0;
+    };
+    let mut addresses = HashSet::new();
+    for section in items(ctx.sections, ctx.section_count as usize) {
+        if !(section_name(&section.sectname, b"__objc_classlist")
+            || section_name(&section.sectname, b"__objc_nlclslist"))
+        {
+            continue;
+        }
+        let start = u64::from(section.offset);
+        if section.size / 8 > 100000 || !im.fits(start, section.size) {
+            continue;
+        }
+        for i in 0..section.size / 8 {
+            if let Some(va) = im.u64(start + i * 8) {
+                let va = va & 0x0000_ffff_ffff_ffff;
+                if va != 0 {
+                    addresses.insert(va);
+                }
+            }
+        }
+    }
+    addresses.len() as i32
 }
 
 struct Members {

@@ -14,6 +14,7 @@
 #import "ControlFlowGraph.h"
 #import "RelocationInfo.h"
 #import "ObjCParser.h"
+#import "ClassDumpC.h"
 #import "DyldInfo.h"
 #import "ChainedFixups.h"
 #import "CodeSignature.h"

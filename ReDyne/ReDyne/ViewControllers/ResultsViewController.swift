@@ -108,8 +108,12 @@ class ResultsViewController: UIViewController {
         return vc
     }()
 
+    private var supportsPseudocode: Bool {
+        output.header.cpuType.split(separator: " ").first == "ARM64"
+    }
+
     private lazy var functionsViewController: FunctionsViewController = {
-        return FunctionsViewController(functions: output.functions)
+        return FunctionsViewController(functions: output.functions, supportsPseudocode: supportsPseudocode)
     }()
 
     private lazy var xrefsViewController: XrefsViewController? = {
@@ -121,7 +125,7 @@ class ResultsViewController: UIViewController {
 
     private lazy var objcClassesViewController: ObjCClassesViewController? = {
         guard let objcAnalysis = output.objcAnalysis as? ObjCAnalysisResult else { return nil }
-        return ObjCClassesViewController(objcAnalysis: objcAnalysis)
+        return ObjCClassesViewController(objcAnalysis: objcAnalysis, filePath: output.filePath)
     }()
 
     private lazy var importsExportsViewController: ImportsExportsViewController? = {
@@ -523,6 +527,10 @@ class ResultsViewController: UIViewController {
     @objc private func showExportOptions() {
         let alert = UIAlertController(title: "Export Analysis", message: "Choose export format", preferredStyle: .actionSheet)
 
+        alert.addAction(UIAlertAction(title: "Objective-C Headers (.h)", style: .default) { [weak self] _ in
+            self?.exportHeaders()
+        })
+
         alert.addAction(UIAlertAction(title: "📄 Plain Text (.txt)", style: .default) { [weak self] _ in
             self?.export(format: .text)
         })
@@ -567,6 +575,33 @@ class ResultsViewController: UIViewController {
     }
 
     // MARK: - Export Methods
+
+    private func exportHeaders() {
+        let path = output.filePath
+        DispatchQueue.global(qos: .userInitiated).async {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            do {
+                let header = try ClassHeaderDump.render(path: path)
+                let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                let url = directory.appendingPathComponent(name).appendingPathExtension("h")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try header.write(to: url, atomically: true, encoding: .utf8)
+                DispatchQueue.main.async {
+                    guard self.viewIfLoaded?.window != nil else {
+                        try? FileManager.default.removeItem(at: directory)
+                        return
+                    }
+                    let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+                    activity.popoverPresentationController?.barButtonItem = self.navigationItem.rightBarButtonItems?.first
+                    activity.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: directory) }
+                    self.present(activity, animated: true)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+                DispatchQueue.main.async { self.showAlert(title: "Export Headers", message: error.localizedDescription) }
+            }
+        }
+    }
 
     private func export(format: ExportFormat) {
         guard let data = ExportService.export(output, format: format) else {
@@ -794,16 +829,14 @@ extension ResultsViewController: AnalysisMenuDelegate {
         case .memoryMap:
             navigationController?.pushViewController(memoryMapViewController, animated: true)
         case .pseudocode:
-            if let functions = output.functions as? [FunctionModel], let first = functions.first,
-               let instructions = first.instructions as? [InstructionModel], !instructions.isEmpty {
-                let disassembly = instructions.map { $0.fullDisassembly }.joined(separator: "\n")
-                let pseudocodeVC = PseudocodeViewController(disassembly: disassembly,
-                                                             startAddress: first.startAddress,
-                                                             functionName: first.name)
-                navigationController?.pushViewController(pseudocodeVC, animated: true)
-            } else {
-                showNoDataAvailable(type: "Pseudocode")
+            guard supportsPseudocode else {
+                showAlert(title: "Pseudocode", message: "Pseudocode generation supports ARM64 instructions.")
+                return
             }
+            guard !output.functions.isEmpty else { showNoDataAvailable(type: "Pseudocode"); return }
+            let picker = FunctionsViewController(functions: output.functions, supportsPseudocode: true, selectForPseudocode: true)
+            picker.title = "Choose a Function"
+            navigationController?.pushViewController(picker, animated: true)
         case .security:
             if let posture = output.securityPosture as? SecurityPosture {
                 let securityVC = SecurityPostureViewController(posture: posture)
@@ -854,7 +887,7 @@ extension ResultsViewController: GlobalSearchDelegate {
     }
 
     func globalSearch(_ controller: GlobalSearchViewController, didSelectFunction function: FunctionModel) {
-        let detailVC = FunctionDetailViewController(function: function)
+        let detailVC = FunctionDetailViewController(function: function, supportsPseudocode: supportsPseudocode)
         navigationController?.pushViewController(detailVC, animated: true)
     }
 
@@ -1387,7 +1420,12 @@ class FunctionsViewController: UITableViewController {
     private var functions: [FunctionModel]
     private var filteredFunctions: [FunctionModel]
 
-    init(functions: [FunctionModel]) {
+    private let supportsPseudocode: Bool
+    private let selectForPseudocode: Bool
+
+    init(functions: [FunctionModel], supportsPseudocode: Bool = false, selectForPseudocode: Bool = false) {
+        self.supportsPseudocode = supportsPseudocode
+        self.selectForPseudocode = selectForPseudocode
         self.functions = functions.sortedByAddress()
         self.filteredFunctions = self.functions
         super.init(style: .plain)
@@ -1399,7 +1437,7 @@ class FunctionsViewController: UITableViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "FunctionCell")
+        tableView.estimatedRowHeight = 56
     }
 
     func filterFunctions(query: String) {
@@ -1416,7 +1454,7 @@ class FunctionsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "FunctionCell", for: indexPath)
+        let cell = tableView.dequeueReusableCell(withIdentifier: "FunctionCell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "FunctionCell")
         guard indexPath.row < filteredFunctions.count else { return cell }
         let function = filteredFunctions[indexPath.row]
 
@@ -1434,7 +1472,11 @@ class FunctionsViewController: UITableViewController {
         guard indexPath.row < filteredFunctions.count else { return }
         let function = filteredFunctions[indexPath.row]
 
-        let detailVC = FunctionDetailViewController(function: function)
+        if selectForPseudocode {
+            navigationController?.pushViewController(PseudocodeViewController(function: function), animated: true)
+            return
+        }
+        let detailVC = FunctionDetailViewController(function: function, supportsPseudocode: supportsPseudocode)
         navigationController?.pushViewController(detailVC, animated: true)
     }
 }
@@ -1443,11 +1485,11 @@ class FunctionsViewController: UITableViewController {
 
 class FunctionDetailViewController: UIViewController {
     private let function: FunctionModel
-    private let scrollView = UIScrollView()
-    private let contentView = UIView()
     private let textView = UITextView()
+    private let supportsPseudocode: Bool
 
-    init(function: FunctionModel) {
+    init(function: FunctionModel, supportsPseudocode: Bool = false) {
+        self.supportsPseudocode = supportsPseudocode
         self.function = function
         super.init(nibName: nil, bundle: nil)
     }
@@ -1467,56 +1509,40 @@ class FunctionDetailViewController: UIViewController {
     }
 
     private func setupUI() {
-        view.addSubview(scrollView)
-        scrollView.addSubview(contentView)
-        contentView.addSubview(textView)
-
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        contentView.translatesAutoresizingMaskIntoConstraints = false
+        if supportsPseudocode {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Pseudocode", style: .plain, target: self, action: #selector(openPseudocode))
+        }
+        view.addSubview(textView)
         textView.translatesAutoresizingMaskIntoConstraints = false
-
         textView.isEditable = false
-        textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        textView.backgroundColor = Constants.Colors.secondaryBackground
-        textView.textColor = .label
-        textView.layer.cornerRadius = 8
-        textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-
+        textView.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .regular))
+        textView.adjustsFontForContentSizeCategory = true
+        textView.textContainer.lineFragmentPadding = 0
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-            contentView.topAnchor.constraint(equalTo: scrollView.topAnchor),
-            contentView.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor),
-            contentView.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor),
-            contentView.bottomAnchor.constraint(equalTo: scrollView.bottomAnchor),
-            contentView.widthAnchor.constraint(equalTo: scrollView.widthAnchor),
-
-            textView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            textView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            textView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            textView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
-            textView.heightAnchor.constraint(greaterThanOrEqualToConstant: 400)
+            textView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            textView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            textView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor)
         ])
+    }
+
+    @objc private func openPseudocode() {
+        navigationController?.pushViewController(PseudocodeViewController(function: function), animated: true)
     }
 
     private func displayFunctionDetails() {
         var details = ""
 
-        details += "╔═══════════════════════════════════════╗\n"
-        details += "║          FUNCTION DETAILS             ║\n"
-        details += "╚═══════════════════════════════════════╝\n\n"
 
         if let demangled = function.demangledName, demangled != function.name {
-            details += "Name:          \(demangled)\n"
-            details += "Mangled:       \(function.name)\n"
+            details += "Name: \(demangled)\n"
+            details += "Mangled: \(function.name)\n"
         } else {
-            details += "Name:          \(function.name)\n"
+            details += "Name: \(function.name)\n"
         }
         details += "Start Address: \(Constants.formatAddress(function.startAddress))\n"
-        details += "End Address:   \(Constants.formatAddress(function.endAddress))\n"
+        details += "End Address: \(Constants.formatAddress(function.endAddress))\n"
 
         let size: String
         if function.endAddress >= function.startAddress {
@@ -1525,12 +1551,10 @@ class FunctionDetailViewController: UIViewController {
         } else {
             size = "Invalid (end < start)"
         }
-        details += "Size:          \(size)\n"
-        details += "Instructions:  \(function.instructionCount)\n\n"
+        details += "Size: \(size)\n"
+        details += "Instructions: \(function.instructionCount)\n\n"
 
-        details += "╔═══════════════════════════════════════╗\n"
-        details += "║          DISASSEMBLY                  ║\n"
-        details += "╚═══════════════════════════════════════╝\n\n"
+        details += "Disassembly\n"
 
         if let instructions = function.instructions as? [InstructionModel] {
             for inst in instructions {

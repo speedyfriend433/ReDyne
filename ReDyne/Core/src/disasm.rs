@@ -621,7 +621,35 @@ pub unsafe extern "C" fn disasm_all(ctx: *mut DisassemblyContext) -> u32 {
     let Some(c) = ctx.as_ref() else { return 0 };
     let base = c.code_base_addr;
     let end = base.saturating_add(c.code_size);
-    disasm_range(ctx, base, end)
+    let count = disasm_range(ctx, base, end);
+    let session = &mut *ctx.cast::<Session>();
+    if session.header.arch == ARCH_ARM64 && count > 0 {
+        if let Some(starts) = session
+            .header
+            .macho_ctx
+            .as_ref()
+            .and_then(crate::macho::function_starts)
+        {
+            let first = starts.partition_point(|&a| a < base);
+            let last = starts.partition_point(|&a| a < end);
+            let starts = &starts[first..last];
+            if !starts.is_empty() && starts.iter().all(|&a| (a - base) % 4 == 0) {
+                let mut next = starts.iter().copied().peekable();
+                let mut in_function = false;
+                for (index, inst) in session.instructions.iter_mut().enumerate() {
+                    inst.is_function_start = next.peek() == Some(&inst.address);
+                    if inst.is_function_start {
+                        next.next();
+                        in_function = true;
+                    }
+                    inst.is_function_end = in_function
+                        && (index + 1 == count as usize
+                            || next.peek().copied() == inst.address.checked_add(4));
+                }
+            }
+        }
+    }
+    count
 }
 pub unsafe fn instructions<'a>(ctx: *const DisassemblyContext) -> &'a [DisassembledInstruction] {
     let Some(c) = ctx.as_ref() else { return &[] };

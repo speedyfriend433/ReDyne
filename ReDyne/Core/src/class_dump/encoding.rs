@@ -185,7 +185,13 @@ fn property_parts(attributes: &str) -> (String, Vec<String>) {
     (ty, quals)
 }
 pub(super) fn property(name: &str, attributes: &str) -> String {
-    let (ty, quals) = property_parts(attributes);
+    property_declaration(name, attributes, false)
+}
+pub(super) fn property_declaration(name: &str, attributes: &str, class: bool) -> String {
+    let (ty, mut quals) = property_parts(attributes);
+    if class {
+        quals.insert(0, "class".into());
+    }
     if quals.is_empty() {
         format!("@property {ty} {name}")
     } else {

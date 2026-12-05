@@ -8,20 +8,17 @@ class PseudocodeViewController: UIViewController {
     private var statsLabel: UILabel!
     private var activityIndicator: UIActivityIndicatorView!
     
-    private var disassemblyText: String = ""
-    private var startAddress: UInt64 = 0
+    private var generation = 0
+    private var instructions: [InstructionModel] = []
     private var functionName: String?
     private var pseudocodeOutput: PseudocodeOutput?
-    
-    // MARK: - Initialization
-    
-    convenience init(disassembly: String, startAddress: UInt64, functionName: String? = nil) {
+
+    convenience init(function: FunctionModel) {
         self.init()
-        self.disassemblyText = disassembly
-        self.startAddress = startAddress
-        self.functionName = functionName
+        self.instructions = function.instructions ?? []
+        self.functionName = function.name
     }
-    
+
     // MARK: - Lifecycle
     
     override func viewDidLoad() {
@@ -34,6 +31,7 @@ class PseudocodeViewController: UIViewController {
     
     private func setupUI() {
         view.backgroundColor = .systemBackground
+        view.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
         title = functionName ?? "Pseudocode"
         
         textView = UITextView()
@@ -42,7 +40,8 @@ class PseudocodeViewController: UIViewController {
         textView.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         textView.backgroundColor = .systemBackground
         textView.textColor = .label
-        textView.contentInset = UIEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        textView.textContainer.lineFragmentPadding = 0
+        textView.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
         
         if #available(iOS 13.0, *) {
             textView.backgroundColor = UIColor { traitCollection in
@@ -57,9 +56,11 @@ class PseudocodeViewController: UIViewController {
         view.addSubview(toolbar)
         
         statsLabel = UILabel()
-        statsLabel.font = UIFont.systemFont(ofSize: 11)
+        statsLabel.font = .preferredFont(forTextStyle: .caption1)
+        statsLabel.adjustsFontForContentSizeCategory = true
+        statsLabel.numberOfLines = 0
         statsLabel.textColor = .secondaryLabel
-        statsLabel.textAlignment = .left
+        statsLabel.textAlignment = .natural
         statsLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statsLabel)
         
@@ -74,13 +75,12 @@ class PseudocodeViewController: UIViewController {
             toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             
             statsLabel.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 4),
-            statsLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            statsLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            statsLabel.heightAnchor.constraint(equalToConstant: 20),
+            statsLabel.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            statsLabel.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
             
             textView.topAnchor.constraint(equalTo: statsLabel.bottomAnchor, constant: 4),
-            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            textView.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
             textView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
             
             activityIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -119,6 +119,10 @@ class PseudocodeViewController: UIViewController {
             action: #selector(regeneratePseudocode)
         )
         
+        copyButton.accessibilityLabel = "Copy pseudocode"
+        exportButton.accessibilityLabel = "Share pseudocode"
+        settingsButton.accessibilityLabel = "Pseudocode settings"
+        refreshButton.accessibilityLabel = "Regenerate pseudocode"
         let flexSpace = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
         
         toolbar.items = [
@@ -135,6 +139,8 @@ class PseudocodeViewController: UIViewController {
     // MARK: - Pseudocode Generation
     
     private func generatePseudocode() {
+        generation += 1
+        let request = generation
         activityIndicator.startAnimating()
         textView.isHidden = true
         statsLabel.text = "Generating pseudocode..."
@@ -143,12 +149,12 @@ class PseudocodeViewController: UIViewController {
             guard let self = self else { return }
             
             let result = PseudocodeService.shared.generatePseudocode(
-                from: self.disassemblyText,
-                startAddress: self.startAddress,
+                from: self.instructions,
                 functionName: self.functionName
             )
             
             DispatchQueue.main.async {
+                guard self.generation == request else { return }
                 self.activityIndicator.stopAnimating()
                 self.textView.isHidden = false
                 
@@ -164,9 +170,20 @@ class PseudocodeViewController: UIViewController {
         }
     }
     
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory, let output = pseudocodeOutput {
+            displayPseudocode(output)
+        }
+    }
+
     private func displayPseudocode(_ output: PseudocodeOutput) {
         let attributedText = NSMutableAttributedString(string: output.pseudocode)
-        let baseFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let metrics = UIFontMetrics(forTextStyle: .body)
+        let baseFont = metrics.scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular), compatibleWith: traitCollection)
+        let boldFont = metrics.scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .bold), compatibleWith: traitCollection)
+        attributedText.beginEditing()
+        attributedText.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(location: 0, length: attributedText.length))
         attributedText.addAttribute(.font, value: baseFont, range: NSRange(location: 0, length: attributedText.length))
         
         for highlight in output.syntaxHighlighting {
@@ -176,22 +193,20 @@ class PseudocodeViewController: UIViewController {
                 attributedText.addAttribute(.foregroundColor, value: color, range: range)
                 
                 if highlight.type == .keyword {
-                    let boldFont = UIFont.monospacedSystemFont(ofSize: 13, weight: .bold)
                     attributedText.addAttribute(.font, value: boldFont, range: range)
                 }
             }
         }
         
+        attributedText.endEditing()
         textView.attributedText = attributedText
         
         let stats = output.statistics
-        statsLabel.text = String(format: "%d instructions | %d blocks | %d vars | Complexity: %d | %d loops | %d conditionals",
-                                stats.instructionCount,
-                                stats.basicBlockCount,
-                                stats.variableCount,
-                                stats.complexity,
-                                stats.loopCount,
-                                stats.conditionalCount)
+        func count(_ n: Int, _ unit: String) -> String { "\(n) \(unit)\(n == 1 ? "" : "s")" }
+        statsLabel.text = [
+            count(stats.instructionCount, "instruction"), count(stats.basicBlockCount, "block"),
+            "Complexity \(stats.complexity)", count(stats.loopCount, "loop"), count(stats.conditionalCount, "conditional")
+        ].joined(separator: " · ")
     }
     
     private func colorForHighlightType(_ type: PseudocodeOutput.HighlightType) -> UIColor {
@@ -356,24 +371,11 @@ class PseudocodeViewController: UIViewController {
             }
         ))
         
-        alert.addAction(UIAlertAction(
-            title: config.simplifyExpressions ? "✓ Simplify Expressions" : "Simplify Expressions",
-            style: .default,
-            handler: { _ in
-                PseudocodeService.shared.configuration.simplifyExpressions.toggle()
-                self.regeneratePseudocode()
-            }
-        ))
-        
-        alert.addAction(UIAlertAction(
-            title: config.inferTypes ? "✓ Infer Types" : "Infer Types",
-            style: .default,
-            handler: { _ in
-                PseudocodeService.shared.configuration.inferTypes.toggle()
-                self.regeneratePseudocode()
-            }
-        ))
-        
+        alert.addAction(UIAlertAction(title: config.verbosityLevel > 0 ? "✓ Structure Branches" : "Structure Branches", style: .default) { _ in
+            PseudocodeService.shared.configuration.verbosityLevel = config.verbosityLevel > 0 ? 0 : 2
+            self.regeneratePseudocode()
+        })
+
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         
         if let popover = alert.popoverPresentationController {

@@ -133,7 +133,9 @@ fn build_expr(inst: &PseudocodeInstruction, ctx: Option<&PseudocodeContext>) -> 
         }
     };
     match (m.as_str(), args.as_slice()) {
-        ("mov" | "movz" | "movn" | "movk", [_, a, ..]) => operand(a),
+        ("mov", [_, a]) => operand(a),
+        ("movz" | "movn" | "movk", _) => wide_move(&m, &args)
+            .unwrap_or_else(|| named(&format!("__asm__(\"{mn} {}\")", field(&inst.operands)))),
         ("neg" | "mvn", [_, a, ..]) => {
             Expr::Unary(if m == "neg" { OP_NEG } else { OP_NOT }, operand(a).into())
         }
@@ -282,6 +284,46 @@ fn condition(m: &str, ops: &[&str]) -> Expr {
     }
     Expr::Name(format!("condition_{}(nzcv)", m.get(2..).unwrap_or("?")))
 }
+fn wide_move(m: &str, args: &[&str]) -> Option<Expr> {
+    let (&dest, rest) = args.split_first()?;
+    let width = match dest.as_bytes().first()?.to_ascii_lowercase() {
+        b'w' => 32,
+        b'x' => 64,
+        _ => return None,
+    };
+    let (&imm, shift) = rest.split_first()?;
+    let shift = match shift {
+        [] => 0,
+        [s] => {
+            let (op, v) = s.split_once(' ')?;
+            if !op.eq_ignore_ascii_case("lsl") {
+                return None;
+            }
+            number(v)?
+        }
+        _ => return None,
+    };
+    let imm = number(imm)?;
+    if imm > 0xffff || shift >= width || shift % 16 != 0 {
+        return None;
+    }
+    let value = imm << shift;
+    let mask = if width == 32 {
+        u32::MAX as u64
+    } else {
+        u64::MAX
+    };
+    let expr = match m {
+        "movz" => Expr::Integer(value),
+        "movn" => Expr::Integer(!value & mask),
+        "movk" => Expr::Name(format!(
+            "(({dest} & {:#x}ULL) | {value:#x})",
+            mask & !(0xffff << shift)
+        )),
+        _ => return None,
+    };
+    Some(expr)
+}
 fn lift(inst: &PseudocodeInstruction, labels: &HashSet<u64>) -> Option<Kind> {
     let mn = field(&inst.mnemonic);
     let m = mn.to_ascii_lowercase();
@@ -310,10 +352,15 @@ fn lift(inst: &PseudocodeInstruction, labels: &HashSet<u64>) -> Option<Kind> {
         }
         return Some(Kind::Call(Expr::Name(format!("__branch(\"{mn} {raw}\")"))));
     }
+    if matches!(m.as_str(), "movz" | "movn" | "movk") {
+        if let Some(expr) = wide_move(&m, &args) {
+            return Some(Kind::Assign(args[0].into(), expr));
+        }
+    }
     match (m.as_str(), args.as_slice()) {
         ("nop", _) => None,
         ("ret" | "retaa" | "retab", _) => Some(Kind::Return(Some(named("x0")))),
-        ("cmp" | "tst" | "cmn", [a, b, ..]) => Some(Kind::Assign(
+        ("cmp" | "tst" | "cmn", [a, b]) => Some(Kind::Assign(
             "nzcv".into(),
             Expr::Name(format!("flags_{mn}({a}, {})", b.trim_start_matches('#'))),
         )),
@@ -324,7 +371,9 @@ fn lift(inst: &PseudocodeInstruction, labels: &HashSet<u64>) -> Option<Kind> {
         {
             Some(Kind::Assign(dest.to_string(), build_expr(inst, None)))
         }
-        ("ldr" | "ldrb" | "ldrh" | "str" | "strb" | "strh", [dest, ..]) if raw.ends_with(']') => {
+        ("ldr" | "ldrb" | "ldrh" | "str" | "strb" | "strh", [dest, ..])
+            if raw.ends_with(']') && dest.starts_with(['x', 'w', 'X', 'W']) =>
+        {
             if let Some((_, memory)) = raw.split_once('[') {
                 let mut parts = memory.trim_end_matches(']').split(',').map(str::trim);
                 let base = parts.next().unwrap_or("");
@@ -357,6 +406,7 @@ struct Analysis {
     blocks: i32,
     conditionals: i32,
     loops: i32,
+    registers_written: i32,
 }
 fn analyze(ins: &[PseudocodeInstruction], fold: bool) -> Option<Analysis> {
     if ins.is_empty()
@@ -393,6 +443,7 @@ fn analyze(ins: &[PseudocodeInstruction], fold: bool) -> Option<Analysis> {
             leaders[n + 1] = true;
         }
     }
+    let mut registers = HashSet::new();
     let mut lines = Vec::with_capacity(ins.len());
     for i in ins {
         if labels.contains(&i.address) {
@@ -402,6 +453,14 @@ fn analyze(ins: &[PseudocodeInstruction], fold: bool) -> Option<Analysis> {
             });
         }
         if let Some(kind) = lift(i, &labels) {
+            if let Kind::Assign(dest, _) = &kind {
+                let d = dest.as_bytes();
+                if d.len() >= 2 && matches!(d[0].to_ascii_lowercase(), b'x' | b'w') {
+                    if let Ok(n @ 0..=30) = dest[1..].parse::<u8>() {
+                        registers.insert(n);
+                    }
+                }
+            }
             lines.push(Line {
                 addr: i.address,
                 kind,
@@ -413,6 +472,7 @@ fn analyze(ins: &[PseudocodeInstruction], fold: bool) -> Option<Analysis> {
         blocks: leaders.into_iter().filter(|l| *l).count() as i32,
         conditionals,
         loops: loops.len() as i32,
+        registers_written: registers.len() as i32,
     })
 }
 fn render(out: &mut String, lines: &[Line], indent: usize, addresses: bool) {
@@ -570,6 +630,138 @@ pub unsafe extern "C" fn pseudocode_generator_add_instruction(
         g.instructions.push(*i);
     }
 }
+/// Append little-endian ARM64 words directly, preserving undecoded words as .long.
+#[no_mangle]
+pub unsafe extern "C" fn pseudocode_generator_add_arm64_bytes(
+    g: *mut Generator,
+    bytes: *const u8,
+    size: usize,
+    start: u64,
+) -> bool {
+    let Some(g) = g.as_mut() else { return false };
+    if bytes.is_null()
+        || size == 0
+        || size % 4 != 0
+        || size > isize::MAX as usize
+        || start.checked_add((size - 4) as u64).is_none()
+    {
+        return false;
+    }
+    if g.instructions.try_reserve(size / 4).is_err() {
+        return false;
+    }
+    for (n, word) in std::slice::from_raw_parts(bytes, size)
+        .chunks_exact(4)
+        .enumerate()
+    {
+        let raw = u32::from_le_bytes(word.try_into().unwrap());
+        let address = start + (n * 4) as u64;
+        let (decoded, _) = crate::decoder::decode(raw, address);
+        let mut inst = PseudocodeInstruction {
+            address,
+            raw_bytes: raw,
+            mnemonic: decoded.mnemonic,
+            ..Default::default()
+        };
+        crate::decoder::write_operands(
+            &decoded,
+            &mut crate::decoder::TextField::new(&mut inst.operands),
+        );
+        g.instructions.push(inst);
+    }
+    true
+}
+
+/// Resolve an exact defined __text symbol, then decode only its machine code.
+/// LC_FUNCTION_STARTS also bounds functions whose following neighbor was stripped.
+#[no_mangle]
+pub unsafe extern "C" fn pseudocode_generator_add_named_arm64_function(
+    g: *mut Generator,
+    path: *const c_char,
+    symbol: *const c_char,
+) -> bool {
+    use crate::macho::*;
+    use crate::symbols::*;
+    use crate::types::section_name;
+    if g.is_null() || path.is_null() || symbol.is_null() {
+        return false;
+    }
+    let ctx = macho_open(path, std::ptr::null_mut());
+    if ctx.is_null() {
+        return false;
+    }
+    let result = (|| {
+        if !macho_parse_header(ctx)
+            || (*ctx).header.cputype != 0x0100_000c
+            || !macho_parse_load_commands(ctx)
+            || macho_extract_segments(ctx) == 0
+            || macho_extract_sections(ctx) == 0
+        {
+            return None;
+        }
+        let file = &*ctx;
+        let (index, section) = crate::ffi::view(file.sections, file.section_count as usize)
+            .iter()
+            .enumerate()
+            .find(|(_, s)| {
+                section_name(&s.sectname, b"__text") && section_name(&s.segname, b"__TEXT")
+            })?;
+        let limit = section.addr.checked_add(section.size)?;
+        let table = symbol_table_create(ctx);
+        if table.is_null() {
+            return None;
+        }
+        let bounds = (|| {
+            if !symbol_table_parse(table) {
+                return None;
+            }
+            let table = &*table;
+            let code = || {
+                crate::ffi::view(table.symbols, table.symbol_count as usize)
+                    .iter()
+                    .filter(|s| {
+                        !s.is_debug
+                            && s.r#type == SYMBOL_TYPE_SECTION
+                            && s.section as usize == index + 1
+                            && (section.addr..limit).contains(&s.address)
+                    })
+            };
+            let wanted = CStr::from_ptr(symbol).to_bytes();
+            if wanted.is_empty() {
+                return None;
+            }
+            let exact = |s: &SymbolInfo| CStr::from_ptr(s.name).to_bytes();
+            let start = code()
+                .find(|s| exact(s) == wanted)
+                .or_else(|| code().find(|s| exact(s).strip_prefix(b"_") == Some(wanted)))?
+                .address;
+            let mut end = code()
+                .map(|s| s.address)
+                .filter(|&a| a > start)
+                .min()
+                .unwrap_or(limit);
+            if let Some(starts) = function_starts(file) {
+                match starts.binary_search(&start) {
+                    Ok(index) => end = starts.get(index + 1).copied().unwrap_or(limit).min(limit),
+                    Err(index) => {
+                        if let Some(next) = starts.get(index) {
+                            end = end.min(*next);
+                        }
+                    }
+                }
+            }
+            Some((start, end))
+        })();
+        symbol_table_free(table);
+        let (start, end) = bounds?;
+        let offset = u64::from(section.offset).checked_add(start - section.addr)?;
+        let bytes = read_at(file, offset, usize::try_from(end.checked_sub(start)?).ok()?)?;
+        pseudocode_generator_add_arm64_bytes(g, bytes.as_ptr(), bytes.len(), start).then_some(())
+    })();
+    macho_close(ctx);
+    result.is_some()
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pseudocode_generator_set_function_name(
     g: *mut Generator,
@@ -596,7 +788,12 @@ pub unsafe extern "C" fn pseudocode_generator_generate(g: *mut Generator) -> i32
         .clone()
         .unwrap_or_else(|| format!("FUN_{:08x}", g.instructions[0].address));
     let mut signature = [0; 256];
-    put(&mut signature, &format!("uint64_t {name}()"));
+    let prefix = if g.config.show_types != 0 {
+        "uint64_t "
+    } else {
+        ""
+    };
+    put(&mut signature, &format!("{prefix}{name}()"));
     let mut code=format!("// Register-level ARM64 pseudocode. Intrinsics retain unresolved machine semantics.\n{} {{\n",field(&signature));
     render(&mut code, &a.lines, 4, g.config.show_addresses != 0);
     code.push_str("}\n");
@@ -616,7 +813,7 @@ pub unsafe extern "C" fn pseudocode_generator_generate(g: *mut Generator) -> i32
         complexity: a.conditionals + 1,
         conditional_count: a.conditionals,
         loop_count: a.loops,
-        variable_count: 0,
+        variable_count: a.registers_written,
         syntax_highlights: g.highlight.as_mut_ptr(),
         highlight_count: g.highlight.len() as i32,
     };

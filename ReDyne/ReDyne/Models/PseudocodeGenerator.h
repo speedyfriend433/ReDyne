@@ -286,7 +286,7 @@ typedef struct {
     char *pseudocode;
     int instruction_count;
     int basic_block_count;
-    int variable_count;
+    int variable_count;  // Distinct general-purpose registers assigned by lifted instructions.
     int complexity;
     int loop_count;
     int conditional_count;
@@ -301,6 +301,8 @@ typedef struct PseudocodeGenerator PseudocodeGenerator;
 PseudocodeGenerator* pseudocode_generator_create(void);
 void pseudocode_generator_destroy(PseudocodeGenerator *gen);
 void pseudocode_generator_set_config(PseudocodeGenerator *gen, PseudocodeConfig *config);
+bool pseudocode_generator_add_arm64_bytes(PseudocodeGenerator *gen, const uint8_t *bytes, size_t size, uint64_t start);
+bool pseudocode_generator_add_named_arm64_function(PseudocodeGenerator *gen, const char *path, const char *symbol);
 void pseudocode_generator_add_instruction(PseudocodeGenerator *gen, PseudocodeInstruction *inst);
 void pseudocode_generator_set_function_name(PseudocodeGenerator *gen, const char **name);
 int pseudocode_generator_generate(PseudocodeGenerator *gen);

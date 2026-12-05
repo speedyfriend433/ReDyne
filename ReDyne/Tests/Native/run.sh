@@ -8,15 +8,22 @@ cargo test --manifest-path Core/Cargo.toml --locked --offline
 cargo build --manifest-path Core/Cargo.toml --locked --offline
 archive="$CARGO_TARGET_DIR/debug/libredyne_core.a"
 
+fixture="$analysis_test_dir/fixture.dylib"
+xcrun --sdk macosx clang -target arm64-apple-macos11 -dynamiclib -O2 -fobjc-arc \
+    Tests/Native/HeaderAndCodeFixture.m -framework Foundation -Wl,-no_fixup_chains -o "$fixture"
+
 clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
     -IReDyne/Models Tests/Native/AnalysisEngineTests.c "$archive" -o "$analysis_test_dir/analysis-tests"
-"$analysis_test_dir/analysis-tests"
+"$analysis_test_dir/analysis-tests" "$fixture"
+# Remove the local category definition symbols. External owners still resolve from dyld bindings.
+xcrun strip -x -o "$analysis_test_dir/stripped.dylib" "$fixture"
+"$analysis_test_dir/analysis-tests" "$analysis_test_dir/stripped.dylib"
 
 swiftc -module-cache-path "$analysis_test_dir/swift-cache" -IReDyne/Models \
     -import-objc-header Tests/Native/ServiceTestBridge.h \
     Tests/Native/PseudocodeServiceTests.swift ReDyne/Services/PseudocodeService.swift \
     "$archive" -o "$analysis_test_dir/service-tests"
-"$analysis_test_dir/service-tests"
+"$analysis_test_dir/service-tests" "$fixture"
 
 sh Tests/Native/run-navigation-history.sh
 

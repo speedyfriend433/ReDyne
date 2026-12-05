@@ -11,6 +11,8 @@ class ObjCClassesViewController: UIViewController {
         return control
     }()
     
+    private let statsStackView = UIStackView()
+
     private let statsView: UIView = {
         let view = UIView()
         view.translatesAutoresizingMaskIntoConstraints = false
@@ -27,7 +29,7 @@ class ObjCClassesViewController: UIViewController {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         return label
     }()
     
@@ -35,7 +37,7 @@ class ObjCClassesViewController: UIViewController {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         return label
     }()
     
@@ -43,7 +45,7 @@ class ObjCClassesViewController: UIViewController {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
         label.textAlignment = .center
-        label.numberOfLines = 2
+        label.numberOfLines = 0
         return label
     }()
     
@@ -66,15 +68,18 @@ class ObjCClassesViewController: UIViewController {
     // MARK: - Properties
     
     private let objcAnalysis: ObjCAnalysisResult
+    private let sortedClasses: [ObjCClass]
+    private let filePath: String
     private var displayedClasses: [ObjCClass] = []
     private var expandedIndexPaths: Set<IndexPath> = []
     private var searchText: String = ""
     
     // MARK: - Initialization
     
-    init(objcAnalysis: ObjCAnalysisResult) {
+    init(objcAnalysis: ObjCAnalysisResult, filePath: String) {
         self.objcAnalysis = objcAnalysis
-        self.displayedClasses = objcAnalysis.classes.sortedByName()
+        self.sortedClasses = objcAnalysis.classes.sortedByName()
+        self.filePath = filePath
         super.init(nibName: nil, bundle: nil)
     }
     
@@ -105,7 +110,7 @@ class ObjCClassesViewController: UIViewController {
         view.addSubview(statsView)
         view.addSubview(tableView)
         
-        let statsStackView = UIStackView(arrangedSubviews: [totalClassesLabel, totalMethodsLabel, totalPropertiesLabel])
+        [totalClassesLabel, totalMethodsLabel, totalPropertiesLabel].forEach(statsStackView.addArrangedSubview)
         statsStackView.translatesAutoresizingMaskIntoConstraints = false
         statsStackView.axis = .horizontal
         statsStackView.distribution = .fillEqually
@@ -124,7 +129,6 @@ class ObjCClassesViewController: UIViewController {
             statsView.topAnchor.constraint(equalTo: segmentedControl.bottomAnchor, constant: 12),
             statsView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
             statsView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-            statsView.heightAnchor.constraint(equalToConstant: 70),
             
             statsStackView.topAnchor.constraint(equalTo: statsView.topAnchor, constant: 12),
             statsStackView.leadingAnchor.constraint(equalTo: statsView.leadingAnchor, constant: 12),
@@ -151,46 +155,34 @@ class ObjCClassesViewController: UIViewController {
     // MARK: - Data Management
     
     private func updateStats() {
-        let classesAttr = NSMutableAttributedString()
-        classesAttr.append(NSAttributedString(string: "\(objcAnalysis.totalClasses)\n", attributes: [
-            .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .bold),
-            .foregroundColor: Constants.Colors.accentColor
-        ]))
-        classesAttr.append(NSAttributedString(string: "Classes", attributes: [
-            .font: UIFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: UIColor.secondaryLabel
-        ]))
-        totalClassesLabel.attributedText = classesAttr
-        
-        let methodsAttr = NSMutableAttributedString()
-        methodsAttr.append(NSAttributedString(string: "\(objcAnalysis.totalMethods)\n", attributes: [
-            .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .bold),
-            .foregroundColor: UIColor.systemGreen
-        ]))
-        methodsAttr.append(NSAttributedString(string: "Methods", attributes: [
-            .font: UIFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: UIColor.secondaryLabel
-        ]))
-        totalMethodsLabel.attributedText = methodsAttr
-        
-        let propsAttr = NSMutableAttributedString()
-        propsAttr.append(NSAttributedString(string: "\(objcAnalysis.totalProperties)\n", attributes: [
-            .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .bold),
-            .foregroundColor: UIColor.systemOrange
-        ]))
-        propsAttr.append(NSAttributedString(string: "Properties", attributes: [
-            .font: UIFont.systemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: UIColor.secondaryLabel
-        ]))
-        totalPropertiesLabel.attributedText = propsAttr
+        let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        statsStackView.axis = accessible ? .vertical : .horizontal
+        let valueFont = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .monospacedDigitSystemFont(ofSize: 24, weight: .bold), compatibleWith: traitCollection)
+        let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+        for (label, name, count, color) in [
+            (totalClassesLabel, "Classes", objcAnalysis.totalClasses, Constants.Colors.accentColor),
+            (totalMethodsLabel, "Methods", objcAnalysis.totalMethods, UIColor.systemGreen),
+            (totalPropertiesLabel, "Properties", objcAnalysis.totalProperties, UIColor.systemOrange)
+        ] {
+            let text = NSMutableAttributedString(string: "\(count)", attributes: [.font: valueFont, .foregroundColor: color])
+            text.append(NSAttributedString(string: (accessible ? " " : "\n") + name, attributes: [.font: captionFont, .foregroundColor: UIColor.secondaryLabel]))
+            label.attributedText = text
+        }
     }
-    
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if isViewLoaded && previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            updateStats()
+        }
+    }
+
     @objc private func segmentChanged() {
         filterClasses()
     }
     
     private func filterClasses() {
-        var filtered = objcAnalysis.classes
+        var filtered = sortedClasses
         
         switch segmentedControl.selectedSegmentIndex {
         case 1:
@@ -205,7 +197,7 @@ class ObjCClassesViewController: UIViewController {
             filtered = filtered.filterByName(searchText)
         }
         
-        displayedClasses = filtered.sortedByName()
+        displayedClasses = filtered
         expandedIndexPaths.removeAll()
         tableView.reloadData()
     }
@@ -251,40 +243,27 @@ extension ObjCClassesViewController: UITableViewDelegate {
             }
             
             let copyInterface = UIAction(title: "Copy @interface", image: UIImage(systemName: "curlybraces")) { _ in
-                UIPasteboard.general.string = self.generateInterfaceDeclaration(for: objcClass)
+                self.copyInterface(named: objcClass.name)
             }
             
             return UIMenu(title: objcClass.name, children: [copyName, copyInterface])
         }
     }
     
-    private func generateInterfaceDeclaration(for objcClass: ObjCClass) -> String {
-        var interface = objcClass.interfaceDeclaration + "\n\n"
-        
-        if !objcClass.properties.isEmpty {
-            for property in objcClass.properties {
-                let attrs = property.displayAttributes.isEmpty ? "" : "(\(property.displayAttributes)) "
-                interface += "@property \(attrs)\(property.propertyType) *\(property.name);\n"
+    private func copyInterface(named name: String) {
+        let path = filePath
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try ClassHeaderDump.render(path: path, className: name) }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let header): UIPasteboard.general.string = header
+                case .failure(let error):
+                    let alert = UIAlertController(title: "Copy Interface", message: error.localizedDescription, preferredStyle: .alert)
+                    alert.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(alert, animated: true)
+                }
             }
-            interface += "\n"
         }
-        
-        if !objcClass.instanceMethods.isEmpty {
-            for method in objcClass.instanceMethods {
-                interface += "\(method.displayName);\n"
-            }
-            interface += "\n"
-        }
-        
-        if !objcClass.classMethods.isEmpty {
-            for method in objcClass.classMethods {
-                interface += "\(method.displayName);\n"
-            }
-            interface += "\n"
-        }
-        
-        interface += "@end"
-        return interface
     }
 }
 
@@ -315,14 +294,18 @@ class ObjCClassCell: UITableViewCell {
     private let nameLabel: UILabel = {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = .systemFont(ofSize: 16, weight: .semibold)
+        label.font = .preferredFont(forTextStyle: .headline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
         return label
     }()
     
     private let superclassLabel: UILabel = {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = .systemFont(ofSize: 13, weight: .regular)
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
         label.textColor = .secondaryLabel
         return label
     }()
@@ -330,8 +313,10 @@ class ObjCClassCell: UITableViewCell {
     private let countsLabel: UILabel = {
         let label = UILabel()
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = .systemFont(ofSize: 12, weight: .medium)
-        label.textColor = .tertiaryLabel
+        label.font = .preferredFont(forTextStyle: .caption1)
+        label.adjustsFontForContentSizeCategory = true
+        label.numberOfLines = 0
+        label.textColor = .secondaryLabel
         return label
     }()
     

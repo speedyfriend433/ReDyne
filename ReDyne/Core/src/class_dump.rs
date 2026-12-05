@@ -3,7 +3,7 @@
 use super::abi::*;
 use super::objc::{parse, Entity, Runtime};
 use super::types::{c_array, c_string, free, input, items, release_strings, Image};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, OsStr};
 use std::fmt::Write;
 use std::fs::File;
@@ -51,10 +51,22 @@ fn slice(im: &Image<'_>) -> Option<(u64, u64)> {
     None
 }
 
-fn runtime(im: &Image<'_>) -> Option<Runtime> {
+fn inspect(im: &Image<'_>, metadata: bool, names: bool) -> Option<Runtime> {
     let (base, len) = slice(im)?;
     let bounded = im.window(base, len)?;
-    let im = &bounded;
+    // Small slices fit in a single bounded read. Metadata pointer chasing otherwise
+    // repeatedly evicts pages containing the same selector and type strings.
+    if len <= 8 * 1024 * 1024 {
+        bounded.with_bytes(0, len as usize, |bytes| {
+            inspect_slice(&Image::memory(bytes, false), metadata, names)
+        })?
+    } else {
+        inspect_slice(&bounded, metadata, names)
+    }
+}
+
+fn inspect_slice(im: &Image<'_>, metadata: bool, names: bool) -> Option<Runtime> {
+    let len = im.len;
     if len < 32 {
         return None;
     }
@@ -67,6 +79,9 @@ fn runtime(im: &Image<'_>) -> Option<Runtime> {
     let end = lc + commands;
     let mut segments = Vec::new();
     let mut sections = Vec::new();
+    let mut symtab = None;
+    let mut bind_stream = None;
+    let mut section_count = 0;
     for _ in 0..count {
         if end - lc < 8 {
             break;
@@ -76,6 +91,17 @@ fn runtime(im: &Image<'_>) -> Option<Runtime> {
         if size < 8 || size > end - lc || size % 8 != 0 {
             break;
         }
+        if cmd == 2 && size >= 24 {
+            symtab = Some((
+                im.u32(lc + 8)?,
+                im.u32(lc + 12)?,
+                im.u32(lc + 16)?,
+                im.u32(lc + 20)?,
+            ));
+        }
+        if metadata && matches!(cmd, 0x22 | 0x8000_0022) && size >= 48 {
+            bind_stream = Some((im.u32(lc + 16)?, im.u32(lc + 20)?));
+        }
         if cmd == 0x19 && size >= 72 {
             let nsects = im.u32(lc + 64)? as u64;
             let fileoff = im.u64(lc + 40)?;
@@ -83,6 +109,7 @@ fn runtime(im: &Image<'_>) -> Option<Runtime> {
             if nsects > (size - 72) / 80 {
                 break;
             }
+            section_count += nsects;
             if fileoff <= len && filesize <= len - fileoff {
                 segments.push(SegmentInfo {
                     vmaddr: im.u64(lc + 24)?,
@@ -116,7 +143,62 @@ fn runtime(im: &Image<'_>) -> Option<Runtime> {
         }
         lc += size;
     }
-    Some(parse(im, &segments, &sections))
+    let mut found = if metadata {
+        parse(im, &segments, &sections)
+    } else {
+        Runtime::default()
+    };
+    if let Some((off, size)) =
+        bind_stream.filter(|(_, size)| *size > 0 && *size <= 16 * 1024 * 1024)
+    {
+        // The class superclass field and category target field both occupy slot one.
+        let mut parents: HashMap<_, _> = found
+            .classes
+            .iter_mut()
+            .chain(&mut found.categories)
+            .filter(|e| e.parent.is_empty())
+            .filter_map(|e| Some((e.address.checked_add(8)?, &mut e.parent)))
+            .collect();
+        if !parents.is_empty() {
+            im.with_bytes(u64::from(off), size as usize, |bytes| {
+                for bind in crate::dyld::bindings(bytes, 8, false).unwrap_or_default() {
+                    if bind.kind != 1 || bind.addend != 0 {
+                        continue;
+                    }
+                    let Some(seg) = segments.get(usize::from(bind.segment)) else {
+                        continue;
+                    };
+                    if bind.address >= seg.filesize {
+                        continue;
+                    }
+                    let Some(slot) = seg.vmaddr.checked_add(bind.address) else {
+                        continue;
+                    };
+                    if let Some(name) = bind
+                        .name
+                        .strip_prefix(b"_OBJC_CLASS_$_")
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                    {
+                        if let Some(parent) = parents.remove(&slot) {
+                            *parent = name.to_string();
+                        }
+                    }
+                }
+            });
+        }
+    }
+    if names {
+        if let Some((symbols, count, strings, size)) = symtab {
+            add_defined_symbols(
+                im,
+                (symbols, count, strings, size),
+                section_count,
+                &segments,
+                &mut found,
+            );
+        }
+    }
+    Some(found)
 }
 
 fn strings(values: impl IntoIterator<Item = String>) -> (*mut *mut c_char, u32) {
@@ -163,7 +245,13 @@ unsafe fn add_class(r: &mut class_dump_result_t, e: Entity) {
         e.properties
             .iter()
             .filter(|(n, _)| !n.is_empty())
-            .map(|(n, a)| encoding::property(n, a)),
+            .map(|(n, a)| encoding::property(n, a))
+            .chain(
+                e.class_properties
+                    .iter()
+                    .filter(|(n, _)| !n.is_empty())
+                    .map(|(n, a)| encoding::property_declaration(n, a, true)),
+            ),
     );
     let (ivars, vc) = strings(
         e.ivars
@@ -227,13 +315,38 @@ unsafe fn add_category(r: &mut class_dump_result_t, e: Entity) {
 }
 unsafe fn add_protocol(r: &mut class_dump_result_t, e: Entity) {
     let mut methods = Vec::new();
-    let mut optional = false;
-    for m in e.methods.into_iter().filter(|m| !m.name.is_empty()) {
-        if m.optional && !optional {
-            methods.push("@optional".to_string());
-            optional = true;
+    let mut optional = Vec::new();
+    let optional_getters: HashSet<_> = e
+        .methods
+        .iter()
+        .filter(|m| m.optional)
+        .map(|m| (m.class, m.name.as_str()))
+        .collect();
+    for (class, properties) in [(false, e.properties), (true, e.class_properties)] {
+        for (name, attributes) in properties.into_iter().filter(|(name, _)| !name.is_empty()) {
+            let getter = attributes
+                .split(',')
+                .find_map(|a| a.strip_prefix('G'))
+                .unwrap_or(&name);
+            let dst = if optional_getters.contains(&(class, getter)) {
+                &mut optional
+            } else {
+                &mut methods
+            };
+            dst.push(encoding::property_declaration(&name, &attributes, class));
         }
-        methods.push(encoding::signature(&m.name, &m.ty, m.class));
+    }
+    for m in e.methods.into_iter().filter(|m| !m.name.is_empty()) {
+        let dst = if m.optional {
+            &mut optional
+        } else {
+            &mut methods
+        };
+        dst.push(encoding::signature(&m.name, &m.ty, m.class));
+    }
+    if !optional.is_empty() {
+        methods.push("@optional".to_owned());
+        methods.extend(optional);
     }
     let (methods, mc) = strings(methods);
     let (protocols, pc) = strings(e.protocols.into_iter().filter(|n| !n.is_empty()));
@@ -284,7 +397,9 @@ unsafe fn merge(r: &mut class_dump_result_t, found: Runtime, only: Option<Kind>)
             } else {
                 &e.parent
             };
-            if !e.name.is_empty() && seen.insert((e.name.clone(), owner.to_string())) {
+            if !e.name.is_empty()
+                && (e.parent.is_empty() || seen.insert((e.name.clone(), owner.to_string())))
+            {
                 add_category(r, e);
             }
         }
@@ -302,57 +417,97 @@ unsafe fn merge(r: &mut class_dump_result_t, found: Runtime, only: Option<Kind>)
     }
 }
 
-fn symbols(im: &Image<'_>) -> Runtime {
-    let mut r = Runtime::default();
-    let mut seen = HashSet::new();
-    const PREFIXES: [(&[u8], u8); 4] = [
-        (b"_OBJC_CLASS_$_", 0),
-        (b"_OBJC_CATEGORY_$_", 1),
-        (b"_OBJC_PROTOCOL_$_", 2),
-        (b"_OBJC_METACLASS_$_", 0),
-    ];
-    let mut off = 0;
-    while off < im.len {
-        const CHUNK: usize = 65536;
-        let len = (im.len - off).min((CHUNK + 280) as u64) as usize;
-        if im
-            .with_bytes(off, len, |b| {
-                for i in (0..b.len().min(CHUNK)).filter(|&i| b[i] == b'_') {
-                    for (prefix, kind) in PREFIXES {
-                        if let Some(tail) = b[i..].strip_prefix(prefix) {
-                            let clipped = &tail[..tail.len().min(255)];
-                            let end = clipped
-                                .iter()
-                                .position(|c| matches!(c, 0 | 10 | 13))
-                                .unwrap_or(clipped.len());
-                            if end == 0 {
-                                continue;
-                            }
-                            let name = String::from_utf8_lossy(&clipped[..end]).into_owned();
-                            if !seen.insert((kind, name.clone())) {
-                                continue;
-                            }
-                            let entities = match kind {
-                                0 => &mut r.classes,
-                                1 => &mut r.categories,
-                                _ => &mut r.protocols,
-                            };
-                            entities.push(Entity {
-                                name,
-                                ..Default::default()
-                            });
-                            break;
+fn add_defined_symbols(
+    im: &Image<'_>,
+    table: (u32, u32, u32, u32),
+    section_count: u64,
+    segments: &[SegmentInfo],
+    found: &mut Runtime,
+) {
+    let (offset, count, strings, size) = table;
+    let mut candidates = Vec::new();
+    if !im.fits(offset as u64, count as u64 * 16) || !im.fits(strings as u64, size as u64) {
+        return;
+    }
+    let mut categories: HashMap<_, _> = found
+        .categories
+        .iter_mut()
+        .map(|e| (e.address, e))
+        .collect();
+    let mut classes: HashSet<_> = found.classes.iter().map(|e| e.name.clone()).collect();
+    let mut protocols: HashSet<_> = found.protocols.iter().map(|e| e.name.clone()).collect();
+    // Keep symbol reads bounded even for very large file-backed slices.
+    for i in 0..count {
+        let off = offset as u64 + i as u64 * 16;
+        let Some((index, kind, section, address)) = im.with_bytes(off, 16, |entry| {
+            (
+                u32::from_le_bytes(entry[..4].try_into().unwrap()),
+                entry[4],
+                entry[5],
+                u64::from_le_bytes(entry[8..].try_into().unwrap()),
+            )
+        }) else {
+            break;
+        };
+        if kind & 0xee != 0x0e
+            || section == 0
+            || u64::from(section) > section_count
+            || index >= size
+        {
+            continue;
+        }
+        im.with_bytes(
+            strings as u64 + index as u64,
+            (size - index).min(4096) as usize,
+            |bytes| {
+                let bytes = bytes.strip_prefix(b"_").unwrap_or(bytes);
+                if !bytes.starts_with(b"OBJC_") && !bytes.starts_with(b"_OBJC_") {
+                    return;
+                }
+                let Some(end) = bytes.iter().position(|&b| b == 0) else {
+                    return;
+                };
+                let Ok(name) = std::str::from_utf8(&bytes[..end]) else {
+                    return;
+                };
+                let name = name.trim_start_matches('_');
+                if let Some(n) = name
+                    .strip_prefix("OBJC_CLASS_$_")
+                    .or_else(|| name.strip_prefix("OBJC_METACLASS_$_"))
+                {
+                    if !n.is_empty() && classes.insert(n.to_owned()) {
+                        found.classes.push(Entity {
+                            name: n.into(),
+                            ..Entity::default()
+                        });
+                    }
+                } else if let Some(n) = name.strip_prefix("OBJC_PROTOCOL_$_") {
+                    if !n.is_empty() && protocols.insert(n.to_owned()) {
+                        found.protocols.push(Entity {
+                            name: n.into(),
+                            ..Entity::default()
+                        });
+                    }
+                } else if let Some((owner, category)) = name
+                    .strip_prefix("OBJC_$_CATEGORY_")
+                    .and_then(|s| s.split_once("_$_"))
+                {
+                    if let Some(entity) = categories.get_mut(&address) {
+                        if entity.parent.is_empty() && entity.name == category {
+                            entity.parent = owner.to_owned();
                         }
+                    } else {
+                        candidates.push((address, owner.to_owned(), category.to_owned()));
                     }
                 }
-            })
-            .is_none()
-        {
-            break;
-        }
-        off += CHUNK as u64;
+            },
+        );
     }
-    r
+    found
+        .categories
+        .extend(super::objc::categories_from_symbols(
+            im, segments, candidates,
+        ));
 }
 
 unsafe fn data_image<'a>(p: *const c_char, len: usize) -> Option<Image<'a>> {
@@ -378,10 +533,9 @@ pub unsafe extern "C" fn class_dump_binary(path: *const c_char) -> *mut class_du
         return ptr::null_mut();
     }
     let im = Image::from_file(file, meta.len(), false);
-    let mut found = runtime(&im).unwrap_or_default();
-    if found.classes.is_empty() && found.categories.is_empty() && found.protocols.is_empty() {
-        found = symbols(&im);
-    }
+    let Some(found) = inspect(&im, true, true) else {
+        return ptr::null_mut();
+    };
     let mut r = class_dump_result_t::default();
     merge(&mut r, found, None);
     c_array(vec![r])
@@ -392,7 +546,10 @@ pub unsafe extern "C" fn analyze_objc_runtime_sections(
     len: usize,
     r: *mut class_dump_result_t,
 ) {
-    if let (Some(r), Some(found)) = (r.as_mut(), data_image(p, len).and_then(|im| runtime(&im))) {
+    if let (Some(r), Some(found)) = (
+        r.as_mut(),
+        data_image(p, len).and_then(|im| inspect(&im, true, false)),
+    ) {
         merge(r, found, None)
     }
 }
@@ -402,8 +559,11 @@ pub unsafe extern "C" fn analyze_symbol_table_for_objc(
     len: usize,
     r: *mut class_dump_result_t,
 ) {
-    if let (Some(r), Some(im)) = (r.as_mut(), data_image(p, len)) {
-        merge(r, symbols(&im), None);
+    if let (Some(r), Some(found)) = (
+        r.as_mut(),
+        data_image(p, len).and_then(|im| inspect(&im, false, true)),
+    ) {
+        merge(r, found, None);
     }
 }
 #[no_mangle]
@@ -426,7 +586,7 @@ macro_rules! analysis {
                 return false;
             };
             if r.$field == 0 {
-                if let Some(found) = runtime(&im) {
+                if let Some(found) = inspect(&im, true, false) {
                     merge(r, found, Some(Kind::$kind))
                 }
             }
@@ -486,7 +646,7 @@ unsafe fn append_methods(out: &mut String, methods: *mut *mut c_char, count: u32
         let Some(s) = input(p) else { continue };
         if s == "@optional" || s == "@required" {
             let _ = writeln!(out, "{s}");
-        } else if s.starts_with(['-', '+']) {
+        } else if s.starts_with(['-', '+']) || s.starts_with("@property ") {
             let _ = writeln!(out, "{s};");
         } else {
             let _ = writeln!(out, "{};", encoding::signature(&s, "", class));
@@ -584,6 +744,13 @@ header!(
 #[no_mangle]
 pub unsafe extern "C" fn class_dump_generate_header(path: *const c_char) -> *mut c_char {
     let p = class_dump_binary(path);
+    let header = class_dump_render_header(p);
+    class_dump_free_result(p);
+    header
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn class_dump_render_header(p: *const class_dump_result_t) -> *mut c_char {
     let Some(r) = p.as_ref() else {
         return ptr::null_mut();
     };
@@ -616,7 +783,6 @@ pub unsafe extern "C" fn class_dump_generate_header(path: *const c_char) -> *mut
             s.push_str(&h)
         }
     }
-    class_dump_free_result(p);
     c_string(&s)
 }
 fn implementation(name: &str) -> *mut c_char {

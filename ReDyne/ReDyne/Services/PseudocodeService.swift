@@ -6,7 +6,6 @@ public class PseudocodeService {
     public static let shared = PseudocodeService()
     
     // MARK: - Properties
-    private var generators: [String: OpaquePointer] = [:]
     private let queue = DispatchQueue(label: "com.redyne.pseudocode", qos: .userInitiated)
     
     // MARK: - Configuration
@@ -34,14 +33,14 @@ public class PseudocodeService {
         }
     }
     
-    public var configuration = Configuration()
+    private var settings = Configuration()
+    public var configuration: Configuration {
+        get { queue.sync { settings } }
+        set { queue.sync { settings = newValue } }
+    }
     
     // MARK: - Initialization
     private init() {}
-    
-    deinit {
-        cleanup()
-    }
     
     // MARK: - Public API
     
@@ -50,31 +49,37 @@ public class PseudocodeService {
         startAddress: UInt64,
         functionName: String? = nil
     ) -> Result<PseudocodeOutput, PseudocodeError> {
-        return queue.sync {
-            let generator = pseudocode_generator_create()
-            guard let generator = generator else {
-                return .failure(.initializationFailed)
-            }
-            
-            defer {
-                pseudocode_generator_destroy(generator)
-            }
-            
-            var config = configuration.toCConfig
-            pseudocode_generator_set_config(generator, &config)
-            
-            let lines = disassembly.components(separatedBy: .newlines)
+        generate(functionName: functionName) { generator in
             var address = startAddress
-            
-            for line in lines where !line.isEmpty {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty { continue }
-                
-                if var instruction = parseInstruction(trimmed, address: &address) {
+            disassembly.enumerateLines { line, _ in
+                if var instruction = self.parseInstruction(line, address: &address) {
                     pseudocode_generator_add_instruction(generator, &instruction)
                 }
             }
-            
+            return nil
+        }
+    }
+
+    func generatePseudocode(from instructions: [InstructionModel], functionName: String?) -> Result<PseudocodeOutput, PseudocodeError> {
+        generate(functionName: functionName) { generator in
+            for model in instructions {
+                var inst = PseudocodeInstruction()
+                inst.address = model.address
+                _ = model.mnemonic.withCString { strncpy(&inst.mnemonic.0, $0, 31) }
+                _ = model.operands.withCString { strncpy(&inst.operands.0, $0, 127) }
+                pseudocode_generator_add_instruction(generator, &inst)
+            }
+            return nil
+        }
+    }
+
+    private func generate(functionName: String?, addInstructions: (OpaquePointer) -> PseudocodeError?) -> Result<PseudocodeOutput, PseudocodeError> {
+        queue.sync {
+            guard let generator = pseudocode_generator_create() else { return .failure(.initializationFailed) }
+            defer { pseudocode_generator_destroy(generator) }
+            var config = settings.toCConfig
+            pseudocode_generator_set_config(generator, &config)
+            if let error = addInstructions(generator) { return .failure(error) }
             if let name = functionName {
                 name.withCString { ptr in
                     var namePtr: UnsafePointer<CChar>? = ptr
@@ -102,124 +107,26 @@ public class PseudocodeService {
         forSymbol symbolName: String,
         inBinary binaryPath: String
     ) -> Result<PseudocodeOutput, PseudocodeError> {
-        do {
-            let instructions = try DisassemblerService.disassembleFile(
-                atPath: binaryPath,
-                progressBlock: nil
-            )
-            
-            guard !instructions.isEmpty else {
-                return .failure(.parsingFailed("No instructions found in binary"))
-            }
-            
-            return generateFromInstructions(instructions, symbolName: symbolName)
-        } catch {
-            return .failure(.parsingFailed("Failed to disassemble binary: \(error.localizedDescription)"))
+        generate(functionName: symbolName) { generator in
+            pseudocode_generator_add_named_arm64_function(generator, binaryPath, symbolName)
+                ? nil : .parsingFailed("Could not resolve ARM64 code for '\(symbolName)'")
         }
     }
-    
-    private func generateFromInstructions(
-        _ instructions: [InstructionModel],
-        symbolName: String
-    ) -> Result<PseudocodeOutput, PseudocodeError> {
-        
-        guard let function = instructions.first(where: { instruction in
-            instruction.comment?.contains(symbolName) == true ||
-            instruction.fullDisassembly.contains(symbolName)
-        }) else {
-            return .failure(.parsingFailed("Symbol '\(symbolName)' not found in binary"))
-        }
 
-        // Extract function instructions using boundary detection
-        let startIdx = instructions.firstIndex(where: { $0.address == function.address }) ?? 0
-        let maxInstructions = 100000 // safety cap for very large functions
-        var endIdx = startIdx + 1
-
-        // Walk forward to find function end: look for RET, or the start of the next function
-        while endIdx < instructions.count && (endIdx - startIdx) < maxInstructions {
-            let inst = instructions[endIdx]
-
-            // If this instruction is marked as a function start (and it's not our start), stop
-            if inst.isFunctionStart && endIdx > startIdx {
-                break
-            }
-
-            // Check if previous instruction was a RET (function boundary)
-            let prev = instructions[endIdx - 1]
-            let prevMnemonic = prev.mnemonic.uppercased()
-            if prevMnemonic == "RET" || prevMnemonic == "RETAA" || prevMnemonic == "RETAB" {
-                // Check if current instruction looks like a new function (aligned or has symbol)
-                if inst.isFunctionStart || (inst.address % 16 == 0) {
-                    break
-                }
-            }
-
-            endIdx += 1
-        }
-
-        let functionInstructions = Array(instructions[startIdx..<endIdx])
-        
-        var disassembly = ""
-        for inst in functionInstructions {
-            disassembly += String(format: "0x%llx: %@ %@ %@\n",
-                                inst.address,
-                                inst.hexBytes,
-                                inst.mnemonic,
-                                inst.operands)
-        }
-        
-        return generatePseudocode(
-            from: disassembly,
-            startAddress: function.address,
-            functionName: symbolName
-        )
-    }
-    
     public func generatePseudocode(
         fromBytes bytes: Data,
         startAddress: UInt64,
         architecture: Architecture = .arm64
     ) -> Result<PseudocodeOutput, PseudocodeError> {
         guard architecture == .arm64 else { return .failure(.notImplemented) }
-        guard !bytes.isEmpty, bytes.count.isMultiple(of: 4) else { return .failure(.invalidInput) }
-        var disassembly = ""
-        disassembly.reserveCapacity(bytes.count * 12)
-        var currentAddr = startAddress
-        
-        for i in stride(from: 0, to: bytes.count, by: 4) {
-            guard i + 4 <= bytes.count else { break }
-            
-            let rawInstruction = bytes.withUnsafeBytes { ptr in
-                UInt32(littleEndian: ptr.loadUnaligned(fromByteOffset: i, as: UInt32.self))
+        return generate(functionName: nil) { generator in
+            bytes.withUnsafeBytes { buffer in
+                pseudocode_generator_add_arm64_bytes(generator, buffer.bindMemory(to: UInt8.self).baseAddress, bytes.count, startAddress)
+                    ? nil : .invalidInput
             }
-            
-            var decoded = ARM64DecodedInstruction()
-            let success = arm64dec_decode_instruction(rawInstruction, currentAddr, &decoded)
-            
-            if success {
-                var buffer = [CChar](repeating: 0, count: 512)
-                let _ = arm64dec_format_instruction(&decoded, &buffer, 512)
-                let assembly = String(cString: buffer)
-                
-                disassembly += String(format: "0x%llx: %@\n", currentAddr, assembly)
-            } else {
-                disassembly += String(format: "0x%llx: .long 0x%08X\n", currentAddr, rawInstruction)
-            }
-            
-            currentAddr += 4
         }
-        
-        if disassembly.isEmpty {
-            return .failure(.invalidInput)
-        }
-        
-        return generatePseudocode(
-            from: disassembly,
-            startAddress: startAddress,
-            functionName: "FUN_\(String(format: "%08llx", startAddress))"
-        )
     }
-    
+
     // MARK: - Helper Methods
     
     private func parseInstruction(_ line: String, address: inout UInt64) -> PseudocodeInstruction? {
@@ -260,14 +167,7 @@ public class PseudocodeService {
         return instruction
     }
 
-    private func cleanup() {
-        queue.sync {
-            for (_, generator) in generators {
-                pseudocode_generator_destroy(generator)
-            }
-            generators.removeAll()
-        }
-    }
+
 }
 
 // MARK: - Supporting Types

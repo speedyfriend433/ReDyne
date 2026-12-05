@@ -63,6 +63,7 @@ typedef struct {
 
 class_dump_result_t* class_dump_binary(const char* binaryPath);
 
+char* class_dump_render_header(const class_dump_result_t *result);
 char* class_dump_generate_header(const char* binaryPath);
 char* class_dump_generate_class_header(class_dump_info_t* classInfo);
 char* class_dump_generate_category_header(category_dump_info_t* categoryInfo);

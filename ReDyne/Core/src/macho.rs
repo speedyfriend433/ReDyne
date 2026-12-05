@@ -193,6 +193,37 @@ pub(crate) unsafe fn read_file(stream: *mut c_void, offset: u64, size: usize) ->
     Some(data)
 }
 
+/// Sorted image-relative deltas emitted by the linker, converted to VM addresses.
+pub(crate) fn function_starts(file: &MachOContext) -> Option<Vec<u64>> {
+    if !file.has_function_starts || file.function_starts_size == 0 {
+        return None;
+    }
+    let text = unsafe { view(file.segments, file.segment_count as usize) }
+        .iter()
+        .find(|s| crate::types::section_name(&s.segname, b"__TEXT"))?;
+    let data = read_at(
+        file,
+        file.function_starts_offset,
+        file.function_starts_size as usize,
+    )?;
+    let mut stream = crate::dyld::Cursor(&data);
+    let mut address = text.vmaddr;
+    let mut starts = Vec::new();
+    while !stream.0.is_empty() {
+        let delta = stream.uleb()?;
+        if delta == 0 {
+            break;
+        }
+        address = address.checked_add(delta)?;
+        if address.checked_sub(text.vmaddr)? >= text.vmsize {
+            return None;
+        }
+        starts.try_reserve(1).ok()?;
+        starts.push(address);
+    }
+    Some(starts)
+}
+
 pub(crate) fn read_at(ctx: &MachOContext, offset: u64, size: usize) -> Option<Vec<u8>> {
     if offset.checked_add(size as u64)? > u64::try_from(ctx.file_size).ok()? {
         return None;

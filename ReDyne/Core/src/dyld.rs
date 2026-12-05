@@ -54,6 +54,7 @@ impl<'a> Cursor<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Binding<'a> {
+    pub segment: u8,
     pub address: u64,
     pub ordinal: i32,
     pub kind: u32,
@@ -65,6 +66,7 @@ pub(crate) struct Binding<'a> {
 pub(crate) fn bindings(bytes: &[u8], word: u64, lazy: bool) -> Option<Vec<Binding<'_>>> {
     let mut stream = Cursor(bytes);
     let initial = Binding {
+        segment: 0,
         address: 0,
         ordinal: 0,
         kind: 1,
@@ -95,7 +97,10 @@ pub(crate) fn bindings(bytes: &[u8], word: u64, lazy: bool) -> Option<Vec<Bindin
             5 => state.kind = imm.into(),
             6 => state.addend = stream.leb(true)? as i64,
             // Legacy binding records use segment-relative offsets in the app's public model.
-            7 => state.address = stream.uleb()?,
+            7 => {
+                state.segment = imm;
+                state.address = stream.uleb()?;
+            }
             // Linkers encode backwards moves as two's-complement unsigned LEBs.
             // This value is metadata, never a file offset used for a read.
             8 => state.address = state.address.wrapping_add(stream.uleb()?),

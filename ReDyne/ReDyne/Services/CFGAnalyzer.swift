@@ -31,6 +31,7 @@ import Foundation
 
         var nodes: [CFGNode] = []
         var edges: [CFGEdge] = []
+        var terminators: [InstructionModel] = []
         var nodeID = 0
         var currentBlock: [InstructionModel] = []
         var blockStarts: Set<UInt64> = [function.startAddress]
@@ -73,6 +74,7 @@ import Foundation
                 }
 
                 nodes.append(node)
+                terminators.append(inst)
                 nodeID += 1
                 currentBlock = []
             }
@@ -94,6 +96,7 @@ import Foundation
                 node.nodeType = .entry
             }
             nodes.append(node)
+            terminators.append(currentBlock[currentBlock.count - 1])
             nodeID += 1
         }
 
@@ -104,14 +107,10 @@ import Foundation
             }
 
             for i in 0..<nodes.count {
-                let node = nodes[i]
-                let lastInst = instructions.first(where: { $0.address == node.endAddress })
-
-                guard let lastInst = lastInst else { continue }
-
+                let lastInst = terminators[i]
                 let mnemonic = lastInst.mnemonic.uppercased()
 
-                if mnemonic == "RET" {
+                if ["RET", "RETAA", "RETAB", "BR"].contains(mnemonic) {
                     continue
                 }
                 else if mnemonic == "B" {
