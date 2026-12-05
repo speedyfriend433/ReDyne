@@ -147,7 +147,15 @@ import Foundation
 
 @objc class ObjCCategory: NSObject, Codable {
     @objc let name: String
-    @objc let className: String
+    @objc let owningClassName: String
+    #if !targetEnvironment(macCatalyst)
+    @objc var className: String { owningClassName }
+    #endif
+
+    private enum CodingKeys: String, CodingKey {
+        case name, instanceMethods, classMethods, properties, protocols
+        case owningClassName = "className"
+    }
     @objc let instanceMethods: [ObjCMethod]
     @objc let classMethods: [ObjCMethod]
     @objc let properties: [ObjCProperty]
@@ -155,7 +163,7 @@ import Foundation
     
     init(name: String, className: String, instanceMethods: [ObjCMethod], classMethods: [ObjCMethod], properties: [ObjCProperty], protocols: [String]) {
         self.name = name
-        self.className = className
+        self.owningClassName = className
         self.instanceMethods = instanceMethods
         self.classMethods = classMethods
         self.properties = properties
@@ -164,7 +172,7 @@ import Foundation
     }
     
     @objc var displayName: String {
-        return "\(className) (\(name))"
+        return "\(owningClassName) (\(name))"
     }
 }
 

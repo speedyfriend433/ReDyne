@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		22B86C502F6FBC3B00E1EADF /* ReDyn-Share.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 22B86C462F6FBC3B00E1EADF /* ReDyn-Share.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		22B86C502F6FBC3B00E1EADF /* ReDyn-Share.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 22B86C462F6FBC3B00E1EADF /* ReDyn-Share.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -357,6 +357,7 @@
 /* Begin PBXTargetDependency section */
 		22B86C4F2F6FBC3B00E1EADF /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
+			platformFilter = ios;
 			target = 22B86C452F6FBC3B00E1EADF /* ReDyn-Share */;
 			targetProxy = 22B86C4E2F6FBC3B00E1EADF /* PBXContainerItemProxy */;
 		};
@@ -560,6 +561,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ReDyne/ReDyne.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Scripts/ReDyne-macOS.entitlements;
+				SUPPORTS_MACCATALYST = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 7LM8QL2H74;
@@ -598,6 +601,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = ReDyne/ReDyne.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Scripts/ReDyne-macOS.entitlements;
+				SUPPORTS_MACCATALYST = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 7LM8QL2H74;

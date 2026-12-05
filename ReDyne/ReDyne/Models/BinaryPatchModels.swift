@@ -217,7 +217,9 @@ final class PatchTemplateLibrary {
     let templates: [PatchTemplate]
 
     private init() {
-        templates = [
+        var catalog = [PatchTemplate]()
+        #if !targetEnvironment(macCatalyst)
+        catalog += [
             PatchTemplate(
                 name: "Disable SSL Pinning",
                 description: "Bypasses certificate pinning for network debugging.",
@@ -245,7 +247,10 @@ final class PatchTemplateLibrary {
                     "Locate the detection function's return instruction",
                     "Patch to always return false/0"
                 ]
-            ),
+            )
+        ]
+        #endif
+        catalog += [
             PatchTemplate(
                 name: "Enable Debug Logging",
                 description: "Re-enables disabled debug logging statements.",
@@ -259,7 +264,10 @@ final class PatchTemplateLibrary {
                     "Locate the log level comparison",
                     "Set the minimum log level to verbose/debug"
                 ]
-            ),
+            )
+        ]
+        #if !targetEnvironment(macCatalyst)
+        catalog += [
             PatchTemplate(
                 name: "Remove Encryption Check",
                 description: "Bypasses binary encryption validation for analysis.",
@@ -302,7 +310,10 @@ final class PatchTemplateLibrary {
                     "For return true: 20 00 80 52 C0 03 5F D6",
                     "For return false: 00 00 80 52 C0 03 5F D6"
                 ]
-            ),
+            )
+        ]
+        #endif
+        catalog += [
             PatchTemplate(
                 name: "Restore Original Bytes",
                 description: "Reverts a previously applied patch to original bytes.",
@@ -318,6 +329,7 @@ final class PatchTemplateLibrary {
                 ]
             )
         ]
+        templates = catalog
     }
 
     func templates(for category: PatchTemplate.Category) -> [PatchTemplate] {

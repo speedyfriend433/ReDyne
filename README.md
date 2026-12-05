@@ -2,14 +2,15 @@
 
 <div align="center">
 
-**A Production-Grade iOS Decompiler & Reverse Engineering Suite**
+**A Mach-O decompiler for iOS and macOS**
 
 [![Platform](https://img.shields.io/badge/platform-iOS%2016.0%2B-blue.svg)](https://developer.apple.com/ios/)
+[![macOS](https://img.shields.io/badge/macOS-Universal-blue.svg)](https://github.com/speedyfriend433/ReDyne/releases)
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-*Deep Mach-O analysis, ARM64 disassembly, security posture analysis, control flow graphs, and 15+ advanced reverse engineering tools — all native on iOS.*
+*Deep Mach-O analysis, ARM64 disassembly, security posture analysis, control flow graphs, and 15+ advanced reverse engineering tools on iPhone, iPad and Mac.*
 
 [Features](#features) • [Installation](#installation) • [Usage](#usage) • [Architecture](#architecture) • [Contributing](#contributing)
 
@@ -19,24 +20,26 @@
 
 ## Overview
 
-ReDyne is a comprehensive, native iOS application for reverse engineering and analyzing Mach-O binaries (dylibs, frameworks, executables). Its Swift and Objective-C app calls a Rust static library through the project's native headers.
+ReDyne is an iOS and Mac Catalyst application for reverse engineering and analyzing Mach-O binaries (dylibs, frameworks, executables). Its Swift and Objective-C app calls a Rust static library through the project's native headers.
 
 ### AllFLEXing benchmark
 
-![Swift vs Rust on AllFLEXing. Rebuilding symbol indexes took 61.3 microseconds in Swift and 23.0 in Rust. The earlier full parse took 2.78 milliseconds in C and 0.73 in Rust.](ReDyne/Documentation/Media/allflexing-swift-vs-rust.gif)
+![Two terminals replay symbol indexing on AllFLEXing.dylib. Swift on the left reports 62.62 µs and Rust on the right reports 25.21 µs.](ReDyne/Documentation/Media/allflexing-swift-vs-rust.gif)
 
-On an Apple M4 running macOS, a Swift reference loop rebuilt the defined, undefined and external symbol indexes in **61.3 µs**. ReDyne’s Rust implementation took **23.0 µs**. Both read the same 30,294 parsed symbols from the arm64 slice and produced identical indexes. The benchmark checks every index after timing and reports the median of five round medians, with 10 warmups and 101 timed samples per round.
+On an Apple M4, the Swift reference implementation rebuilt the three symbol indexes in **62.62 µs**. ReDyne’s Rust implementation took **25.21 µs**, or **2.48× as fast**. Both processed the same 30,294 symbols from the arm64 slice of `AllFLEXing.dylib`.
 
-The earlier **2.78 ms C / 0.73 ms Rust** measurement covered file open, Mach-O parsing, symbol categorization, function extraction and cleanup. Both cores returned 4 segments, 34 sections and 9,891 function symbols.
+The GIF replays two terminal commands. Each invocation times both implementations in alternating order and checks that the defined, undefined and external index arrays match after every sample. Each pane shows the selected implementation’s median of five round medians, with 10 warmups and 101 timed samples per round. The timer covers only rebuilding indexes on already parsed symbols.
 
-To reproduce the Swift and Rust comparison with a local copy of the universal AllFLEXing dylib, run:
+To reproduce with your own copy of the binary, run these commands from `ReDyne/Benchmarks` and substitute the path to your file.
 
 ```sh
-xcrun lipo -thin arm64 /path/to/AllFLEXing.dylib -output /tmp/AllFLEXing.arm64
-sh ReDyne/Benchmarks/symbol-indexes.sh /tmp/AllFLEXing.arm64
+./symbol-indexes.sh --swift /path/to/AllFLEXing.dylib
+./symbol-indexes.sh --rust /path/to/AllFLEXing.dylib
 ```
 
-The measured arm64 slice had SHA-256 `53fda1059ef8f20147386888147b4e0e579b339bb4024ea81b4267915f64f693`.
+Omit the language flag to see both sets of round medians from one run. The original universal dylib used here had SHA-256 `3f56615f5ac51914f22fe2bcea459ed92f36e224cb89e7fb8fade5ab5df571d0`.
+
+An earlier full-parser benchmark measured **2.78 ms in C** and **0.73 ms in Rust** for file open, parsing, symbol categorization, function extraction and cleanup. Both cores found 4 segments, 34 sections and 9,891 function symbols.
 
 ### Why ReDyne?
 
@@ -276,7 +279,8 @@ The measured arm64 slice had SHA-256 `53fda1059ef8f20147386888147b4e0e579b339bb4
 ## Requirements
 
 - **iOS**: 16.0 or later
-- **Device**: iPhone or iPad
+- **macOS**: 12.0 or later
+- **Device**: iPhone, iPad, or an Apple silicon or Intel Mac
 - **Storage**: ~50 MB app + space for analyzed files
 - **Architectures**: ARM64 (device), x86_64 (simulator)
 
@@ -286,9 +290,16 @@ The measured arm64 slice had SHA-256 `53fda1059ef8f20147386888147b4e0e579b339bb4
 
 ### Download a release
 
-Download the unsigned device IPA and its SHA-256 file from [GitHub Releases](https://github.com/speedyfriend433/ReDyne/releases). Verify the download with `shasum -a 256 -c ReDyne.v<version>.ipa.sha256`, substituting the release version. Sign the app and its share extension with the appropriate provisioning profiles before installing on a device.
+[GitHub Releases](https://github.com/speedyfriend433/ReDyne/releases) includes both apps and their SHA-256 checksum files.
 
-Maintainers publish by pushing a version tag such as `2.1.0`. GitHub Actions runs the native tests, archives the Release build and checks both bundle versions before publishing the IPA and checksum.
+| Platform | Download | Installation |
+| --- | --- | --- |
+| macOS (Apple silicon and Intel) | `ReDyne.v<version>.macos-universal.zip` | Extract `ReDyne.app` and move it to Applications. The download is ad-hoc signed and has no Apple notarization. Open binaries from Finder or the app’s file picker. |
+| iOS (arm64) | `ReDyne.v<version>.ipa` | Sign the app and its share extension with your provisioning profiles before installation. |
+
+To verify a download, put its matching checksum file in the same directory and run `shasum -a 256 -c <filename>.sha256`.
+
+Pushing a version tag such as `2.2.0` starts the GitHub Actions release workflow. It runs the native tests, archives both platforms, and verifies the bundles and checksums before publishing.
 
 ### Building from Source
 
@@ -301,6 +312,7 @@ Maintainers publish by pushing a version tag such as `2.1.0`. GitHub Actions run
 2. **Install the Rust targets and open the Xcode project**
    ```bash
    rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+   rustup target add aarch64-apple-ios-macabi x86_64-apple-ios-macabi
    open ReDyne/ReDyne.xcodeproj
    ```
 
@@ -309,7 +321,7 @@ Maintainers publish by pushing a version tag such as `2.1.0`. GitHub Actions run
    - Update bundle identifier if needed
 
 4. **Build and Run**
-   - Select your target device/simulator
+   - Select your iOS device, simulator or My Mac (Mac Catalyst)
    - Press `Cmd+R` to build and run
 
 ### Requirements for Building

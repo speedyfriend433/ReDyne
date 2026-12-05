@@ -1,4 +1,4 @@
-name: Release iOS app
+name: Release iOS and macOS apps
 
 on:
   push:
@@ -21,18 +21,22 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install Rust device target
-        run: rustup target add aarch64-apple-ios
+      - name: Install Rust release targets
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-macabi x86_64-apple-ios-macabi
       - name: Run native regression suites
         run: sh ReDyne/Tests/Native/run.sh
       - name: Archive and verify unsigned device IPA
         run: ReDyne/Scripts/package-ios.sh "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER" dist
+      - name: Archive and verify universal macOS app
+        run: ReDyne/Scripts/package-macos.sh "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER" dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets
           path: |
             dist/*.ipa
             dist/*.ipa.sha256
+            dist/*.zip
+            dist/*.zip.sha256
           if-no-files-found: error
           compression-level: 0
 
@@ -55,16 +59,24 @@ jobs:
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           ipa="ReDyne.v$tag.ipa"
-          (cd dist && sha256sum --check "$ipa.sha256")
+          mac="ReDyne.v$tag.macos-universal.zip"
+          (cd dist && sha256sum --check "$ipa.sha256" "$mac.sha256")
           if state=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
             if [[ "$state" == false ]]; then
               echo "Release $tag is already published."
               exit 0
             fi
           else
-            printf 'Unsigned arm64 iOS app. Sign the app and its share extension before installing. Verify the download with the accompanying SHA-256 checksum.\n\n![AllFLEXing symbol indexing in Swift and Rust](https://raw.githubusercontent.com/%s/%s/ReDyne/Documentation/Media/allflexing-swift-vs-rust.gif)\n' "$GITHUB_REPOSITORY" "$tag" > notes.md
+            cat > notes.md <<EOF
+            - **macOS** — Unzip the universal app for Apple silicon or Intel. This build is ad-hoc signed and has no Apple notarization.
+            - **iOS** — Sign the arm64 IPA and its share extension with your provisioning profiles before installation.
+
+            Each download includes a SHA-256 checksum file.
+
+            ![Swift and Rust terminals comparing symbol indexing on AllFLEXing.dylib](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$tag/ReDyne/Documentation/Media/allflexing-swift-vs-rust.gif)
+            EOF
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "ReDyne v$tag" --generate-notes --notes-file notes.md
           fi
-          gh release upload "$tag" "dist/$ipa" "dist/$ipa.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$tag" "dist/$ipa" "dist/$ipa.sha256" "dist/$mac" "dist/$mac.sha256" --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -2,6 +2,7 @@
 // Both implementations replace their previous results on every measured call.
 import Darwin
 import Dispatch
+import Foundation
 
 struct Indexes {
     var defined = [UInt32]()
@@ -29,7 +30,7 @@ func elapsed(_ operation: () -> Void) -> Double {
 
 func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
 
-func run(_ path: String) {
+func run(_ path: String, showing selected: String?) {
     guard let image = macho_open(path, nil) else { fatalError("Could not open input") }
     defer { macho_close(image) }
     precondition(macho_parse_header(image) && macho_parse_load_commands(image))
@@ -59,10 +60,26 @@ func run(_ path: String) {
         swiftMedians.append(median(swiftTimes))
         rustMedians.append(median(rustTimes))
     }
-    print("Symbols", rows.count, "defined", swift.defined.count, "undefined", swift.undefined.count, "external", swift.external.count)
-    print("Swift round medians (µs)", swiftMedians, "median", median(swiftMedians))
-    print("Rust round medians (µs)", rustMedians, "median", median(rustMedians))
+    if let selected {
+        let times = selected == "--swift" ? swiftMedians : rustMedians
+        let architecture = String(cString: macho_cpu_type_string(image.pointee.header.cputype))
+        print("slice      ", architecture.lowercased())
+        print("symbols    ", rows.count)
+        print("indexes     3 of 3 matched")
+        print(String(format: "median      %.2f µs", locale: Locale(identifier: "en_US_POSIX"), median(times)))
+    } else {
+        print("Symbols", rows.count, "defined", swift.defined.count, "undefined", swift.undefined.count, "external", swift.external.count)
+        print("Swift round medians (µs)", swiftMedians, "median", median(swiftMedians))
+        print("Rust round medians (µs)", rustMedians, "median", median(rustMedians))
+    }
 }
 
-guard CommandLine.arguments.count == 2 else { fatalError("Pass the path to a Mach-O file") }
-run(CommandLine.arguments[1])
+let args = Array(CommandLine.arguments.dropFirst())
+switch args.count {
+case 1:
+    run(args[0], showing: nil)
+case 2 where ["--swift", "--rust"].contains(args[0]):
+    run(args[1], showing: args[0])
+default:
+    fatalError("Usage: symbol-indexes [--swift|--rust] path-to-Mach-O")
+}
