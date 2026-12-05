@@ -67,14 +67,11 @@ jobs:
               exit 0
             fi
           else
-            cat > notes.md <<EOF
-            - **macOS** — Unzip the universal app for Apple silicon or Intel. This build is ad-hoc signed and has no Apple notarization.
-            - **iOS** — Sign the arm64 IPA and its share extension with your provisioning profiles before installation.
-
-            Each download includes a SHA-256 checksum file.
-
-            ![Swift and Rust terminals comparing symbol indexing on AllFLEXing.dylib](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$tag/ReDyne/Documentation/Media/allflexing-swift-vs-rust.gif)
-            EOF
+            printf '%s\n' \
+              '- **macOS** — Unzip the universal app for Apple silicon or Intel. This build is ad-hoc signed and has no Apple notarization.' \
+              '- **iOS** — Sign the arm64 IPA and its share extension with your provisioning profiles before installation.' \
+              '' 'Each download includes a SHA-256 checksum file.' '' \
+              "![Swift and Rust terminals comparing symbol indexing on AllFLEXing.dylib](https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$tag/ReDyne/Documentation/Media/allflexing-swift-vs-rust.gif)" > notes.md
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "ReDyne v$tag" --generate-notes --notes-file notes.md
           fi
