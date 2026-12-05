@@ -21,6 +21,23 @@
 
 ReDyne is a comprehensive, native iOS application for reverse engineering and analyzing Mach-O binaries (dylibs, frameworks, executables). Its Swift and Objective-C app calls a Rust static library through the project's native headers.
 
+### AllFLEXing benchmark
+
+![Swift vs Rust on AllFLEXing. Rebuilding symbol indexes took 61.3 microseconds in Swift and 23.0 in Rust. The earlier full parse took 2.78 milliseconds in C and 0.73 in Rust.](ReDyne/Documentation/Media/allflexing-swift-vs-rust.gif)
+
+On an Apple M4 running macOS, a Swift reference loop rebuilt the defined, undefined and external symbol indexes in **61.3 µs**. ReDyne’s Rust implementation took **23.0 µs**. Both read the same 30,294 parsed symbols from the arm64 slice and produced identical indexes. The benchmark checks every index after timing and reports the median of five round medians, with 10 warmups and 101 timed samples per round.
+
+The earlier **2.78 ms C / 0.73 ms Rust** measurement covered file open, Mach-O parsing, symbol categorization, function extraction and cleanup. Both cores returned 4 segments, 34 sections and 9,891 function symbols.
+
+To reproduce the Swift and Rust comparison with a local copy of the universal AllFLEXing dylib, run:
+
+```sh
+xcrun lipo -thin arm64 /path/to/AllFLEXing.dylib -output /tmp/AllFLEXing.arm64
+sh ReDyne/Benchmarks/symbol-indexes.sh /tmp/AllFLEXing.arm64
+```
+
+The measured arm64 slice had SHA-256 `53fda1059ef8f20147386888147b4e0e579b339bb4024ea81b4267915f64f693`.
+
 ### Why ReDyne?
 
 - **Native iOS**: Optimized for iPhone and iPad with adaptive layouts
@@ -266,6 +283,12 @@ ReDyne is a comprehensive, native iOS application for reverse engineering and an
 ---
 
 ## Installation
+
+### Download a release
+
+Download the unsigned device IPA and its SHA-256 file from [GitHub Releases](https://github.com/speedyfriend433/ReDyne/releases). Verify the download with `shasum -a 256 -c ReDyne.v<version>.ipa.sha256`, substituting the release version. Sign the app and its share extension with the appropriate provisioning profiles before installing on a device.
+
+Maintainers publish by pushing a version tag such as `2.1.0`. GitHub Actions runs the native tests, archives the Release build and checks both bundle versions before publishing the IPA and checksum.
 
 ### Building from Source
 
