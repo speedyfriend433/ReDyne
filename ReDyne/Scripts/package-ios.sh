@@ -28,7 +28,7 @@ for bundle in "$app" "$extension"; do
     [[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist") == "$version" ]]
     [[ $(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist") == "$build_number" ]]
     executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")
-    xcrun lipo -verify_arch arm64 "$bundle/$executable"
+    xcrun lipo "$bundle/$executable" -verify_arch arm64
 done
 
 name="ReDyne.v$version.ipa"
